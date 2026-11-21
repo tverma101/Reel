@@ -27,6 +27,8 @@ jobs:
           bash other/check_subtitle_audio_parser.sh
           bash other/check_subtitle_matcher.sh
           bash other/check_subdl_search_parser.sh
+          bash other/check_portable_playback_resume.sh
+          python3 other/check_airplay_item_retirement.py
 
       - name: Set up Go
         uses: actions/setup-go@v7
