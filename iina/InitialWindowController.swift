@@ -63,6 +63,9 @@ class InitialWindowController: NSWindowController {
     makeRecentDocumentsList()
   }()
   private var lastPlaybackURL: URL?
+  private var isShowingHistory = false
+  private var playbackHistory: [PlaybackHistory] = []
+  private var emptyHistoryLabel: NSTextField!
 
   init(playerCore: PlayerCore) {
     self.player = playerCore
@@ -152,19 +155,12 @@ class InitialWindowController: NSWindowController {
                                   action: #selector(AppDelegate.openURL(_:)))
     openFileButton.controlSize = .large
     openURLButton.controlSize = .large
-    let historyButton = NSPopUpButton(frame: .zero, pullsDown: true)
-    historyButton.translatesAutoresizingMaskIntoConstraints = false
+    let historyButton = ui.button("History", target: self, action: #selector(toggleHistory(_:)))
     historyButton.controlSize = .large
-    historyButton.addItem(withTitle: ui.localized("History"))
-    if let menu = historyButton.menu {
-      menu.autoenablesItems = false
-      menu.addItem(.separator())
-      let fullHistory = NSMenuItem(title: ui.localized("View Full History\u{2026}"),
-                                   action: #selector(AppDelegate.showHistoryWindow(_:)), keyEquivalent: "")
-      fullHistory.target = AppDelegate.shared
-      menu.addItem(fullHistory)
-      menu.delegate = self
-    }
+    let historyWidth = historyButton.intrinsicContentSize.width
+    historyButton.title = ui.localized("Continue")
+    historyButton.widthAnchor.constraint(greaterThanOrEqualToConstant: max(historyWidth, historyButton.intrinsicContentSize.width)).isActive = true
+    historyButton.title = ui.localized("History")
     let actions = ui.hStack(spacing: 12, openFileButton, openURLButton, historyButton)
     mainView.addSubview(actions)
     actions.padding(.top(64), .trailing(paddingH))
@@ -214,6 +210,11 @@ class InitialWindowController: NSWindowController {
     self.recentFilesTableTopConstraint = scrollView.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 24)
     recentFilesTableTopConstraint.isActive = true
     scrollView.padding(.bottom(24), .horizontal(paddingH - 6))
+
+    self.emptyHistoryLabel = ui.label("No playback history yet", isSecondary: true)
+    emptyHistoryLabel.isHidden = true
+    mainView.addSubview(emptyHistoryLabel)
+    emptyHistoryLabel.center(with: scrollView)
 
     self.window = window
     // make the content view the first responder, so key events are received by keyDown()
@@ -307,19 +308,45 @@ class InitialWindowController: NSWindowController {
     lastFileContainerView.updateBackground()
   }
 
+  @objc private func toggleHistory(_ sender: NSButton) {
+    isShowingHistory.toggle()
+    sender.title = ui.localized(isShowingHistory ? "Continue" : "History")
+    recentFilesTableView.deselectAll(nil)
+    reloadData()
+    if recentFilesTableView.numberOfRows > 0 {
+      recentFilesTableView.scrollRowToVisible(0)
+    }
+  }
+
   @objc func onTableClicked() {
-    openRecentItemFromTable(recentFilesTableView.clickedRow)
+    openItemFromTable(recentFilesTableView.clickedRow)
   }
 
-  @objc private func openHistoryEntry(_ sender: NSMenuItem) {
-    guard let url = sender.representedObject as? URL else { return }
-    player.openURL(url)
-  }
-
-  private func openRecentItemFromTable(_ rowIndex: Int) {
-    if let url = recentDocuments[at: rowIndex] {
+  private func openItemFromTable(_ rowIndex: Int) {
+    if isShowingHistory {
+      guard let entry = playbackHistory[at: rowIndex] else { return }
+      let url = entry.url
+      guard !url.isFileURL || FileManager.default.fileExists(atPath: url.path) else {
+        Utility.showAlert("error_open", sheetWindow: window)
+        return
+      }
+      player.openURL(url)
+    } else if let url = recentDocuments[at: rowIndex] {
       player.openURL(url)
     }
+  }
+
+  private func title(for entry: PlaybackHistory) -> String {
+    let url = entry.url
+    if url.isFileURL { return entry.name }
+    if let title = entry.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+      return title
+    }
+    if let host = url.host {
+      let name = url.lastPathComponent
+      return name.isEmpty || name == "/" ? host : "\(host) / \(name)"
+    }
+    return ui.localized("Network Stream")
   }
 
   func loadLastPlaybackInfo() {
@@ -330,23 +357,24 @@ class InitialWindowController: NSWindowController {
       FileManager.default.fileExists(atPath: lastFile.path) {
       // if last file exists
       lastPlaybackURL = lastFile
-      lastFileContainerView.isHidden = false
       lastFileIcon.image = .sf("clock.arrow.trianglehead.counterclockwise.rotate.90", "clock")
       lastFileNameLabel.stringValue = lastFile.lastPathComponent
       let lastPosition = Preference.double(for: .iinaLastPlayedFilePosition)
       lastPositionLabel.stringValue = VideoTime(lastPosition).stringRepresentation
-      recentFilesTableTopConstraint.constant = 42 + 18
     } else {
       lastPlaybackURL = nil
-      lastFileContainerView.isHidden = true
-      recentFilesTableTopConstraint.constant = 42
     }
+    let showsResume = !isShowingHistory && lastPlaybackURL != nil
+    lastFileContainerView.isHidden = !showsResume
+    recentFilesTableTopConstraint.constant = showsResume ? 60 : 42
   }
 
   func reloadData() {
     guard loaded else { return }
     loadLastPlaybackInfo()
     recentDocuments = makeRecentDocumentsList()
+    playbackHistory = isShowingHistory ? HistoryController.shared.history : []
+    emptyHistoryLabel.isHidden = !isShowingHistory || !playbackHistory.isEmpty
     recentFilesTableView.reloadData()
 
     if Logger.isEmitting(.verbose) {
@@ -362,47 +390,8 @@ class InitialWindowController: NSWindowController {
       }
     }
     
-    if lastFileContainerView.isHidden && recentFilesTableView.numberOfRows > 0 {
+    if lastFileContainerView.isHidden && recentFilesTableView.selectedRow == -1 && recentFilesTableView.numberOfRows > 0 {
       recentFilesTableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
-    }
-  }
-}
-
-extension InitialWindowController: NSMenuDelegate {
-  func menuNeedsUpdate(_ menu: NSMenu) {
-    // Keep the pull-down title and the full-history footer.
-    while menu.numberOfItems > 3 {
-      menu.removeItem(at: 1)
-    }
-
-    let recent = HistoryController.shared.history.prefix(8)
-    if recent.isEmpty {
-      let empty = NSMenuItem(title: ui.localized("No playback history yet"), action: nil, keyEquivalent: "")
-      empty.isEnabled = false
-      menu.insertItem(empty, at: 1)
-    }
-    for (index, entry) in recent.enumerated() {
-      let url = entry.url
-      let title: String
-      if url.isFileURL {
-        title = entry.name
-      } else if let mediaTitle = entry.title?.trimmingCharacters(in: .whitespacesAndNewlines), !mediaTitle.isEmpty {
-        title = mediaTitle
-      } else if let host = url.host {
-        let name = url.lastPathComponent
-        title = name.isEmpty || name == "/" ? host : "\(host) / \(name)"
-      } else {
-        title = ui.localized("Network Stream")
-      }
-      let label = title.count > 64 ? "\(title.prefix(48))\u{2026}\(title.suffix(15))" : title
-      let available = !url.isFileURL || FileManager.default.fileExists(atPath: url.path)
-      let item = NSMenuItem(title: label, action: #selector(openHistoryEntry(_:)), keyEquivalent: "")
-      item.image = .sf(available ? (url.isFileURL ? "film" : "network") : "exclamationmark.triangle")
-      item.toolTip = title
-      item.target = self
-      item.representedObject = url
-      item.isEnabled = available
-      menu.insertItem(item, at: index + 1)
     }
   }
 }
@@ -415,7 +404,7 @@ extension InitialWindowController: NSTableViewDelegate, NSTableViewDataSource {
   }
 
   func numberOfRows(in tableView: NSTableView) -> Int {
-    return recentDocuments.count
+    return isShowingHistory ? playbackHistory.count : recentDocuments.count
   }
 
   func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -442,9 +431,13 @@ extension InitialWindowController: NSTableViewDelegate, NSTableViewDataSource {
       label.center(.y)
     }
 
-    let url = recentDocuments[row]
-    cell.imageView?.image = NSWorkspace.shared.icon(forFile: url.path)
-    cell.textField?.stringValue = url.lastPathComponent
+    if isShowingHistory, let entry = playbackHistory[at: row] {
+      cell.imageView?.image = .sf(entry.url.isFileURL ? "film" : "network")
+      cell.textField?.stringValue = title(for: entry)
+    } else if let url = recentDocuments[at: row] {
+      cell.imageView?.image = NSWorkspace.shared.icon(forFile: url.path)
+      cell.textField?.stringValue = url.lastPathComponent
+    }
     return cell
   }
 
@@ -464,16 +457,16 @@ extension InitialWindowController: NSTableViewDelegate, NSTableViewDataSource {
       case "ENTER", "KP_ENTER":  // RETURN or (keypad ENTER)
         if recentFilesTableView.selectedRow >= 0 {
           // If user selected a row in the table using the keyboard, use that
-          openRecentItemFromTable(recentFilesTableView.selectedRow)
-        } else if let lastURL = lastPlaybackURL {
+          openItemFromTable(recentFilesTableView.selectedRow)
+        } else if !isShowingHistory, let lastURL = lastPlaybackURL {
           // If no row selected in table, most recent file button is selected. Use that if it exists
           player.openURL(lastURL)
         } else if recentFilesTableView.numberOfRows > 0 {
           // Most recent file no longer exists? Try to load next one
-          openRecentItemFromTable(0)
+          openItemFromTable(0)
         }
       case "DOWN":  // DOWN arrow
-        if recentDocuments.count == 0 || (recentFilesTableView.selectedRow >= recentFilesTableView.numberOfRows - 1) {
+        if recentFilesTableView.numberOfRows == 0 || (recentFilesTableView.selectedRow >= recentFilesTableView.numberOfRows - 1) {
           super.keyDown(with: event)  // invalid command: beep at user
         } else {
           // default: let recentFilesTableView handle it
@@ -489,7 +482,7 @@ extension InitialWindowController: NSTableViewDelegate, NSTableViewDataSource {
             recentFilesTableView.selectRowIndexes(IndexSet(), byExtendingSelection: false)
             return
           }
-        } else if recentFilesTableView.selectedRow == 0 || recentDocuments.isEmpty {
+        } else if recentFilesTableView.selectedRow == 0 || recentFilesTableView.numberOfRows == 0 {
           super.keyDown(with: event)  // invalid command: beep at user
           return
         }
