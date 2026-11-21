@@ -2851,7 +2851,9 @@ class PlayerCore: NSObject {
         return mediaTitle
       }()
       HistoryController.shared.add(url, duration: duration.second, title: titleToUse,
-                                   ignorePathInWatchLaterConfig)
+                                   ignorePathInWatchLaterConfig,
+                                   portableFingerprint: mpv.portableResumeFingerprint(
+                                    for: url, fileTransitionGeneration: fileTransitionGeneration))
       if Preference.bool(for: .recordRecentFiles) && Preference.bool(for: .trackAllFilesInRecentOpenMenu) {
         AppDelegate.shared.noteNewRecentDocumentURL(url)
       }

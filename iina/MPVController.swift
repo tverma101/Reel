@@ -314,6 +314,9 @@ class MPVController: NSObject {
   private var localAudioBuffer = 0.2
   @Atomic private var airPlaySnapshotRequests = MPVAirPlaySnapshotRequestState()
   @Atomic private var airPlayPreStartBarrierGeneration: UInt64?
+  /// The fingerprint sampled by the on-preloaded hook for the file mpv is about to open. Cleared
+  /// at each START_FILE so a stored identity can never be attributed to a different file.
+  @Atomic private var portableResumeIdentity: (generation: UInt64, path: String, fingerprint: String)?
 
   var airPlayPlaybackSnapshot: MPVAirPlaySnapshot { airPlaySnapshot }
   var hasObservedShutdownEvent: Bool { hasReceivedShutdownEvent }
@@ -884,6 +887,12 @@ class MPVController: NSObject {
     // Initialize an uninitialized mpv instance. If the mpv instance is already running, an error is returned.
     chkErr(mpv_initialize(mpv))
     setupCriticalLifecycleHooks()
+    // Best-effort portable resume pass on the primary handle; independent of the mandatory
+    // lifecycle hooks, whose delivery uses the isolated client above.
+    addHook(.onPreLoaded, priority: 50, hook: MPVHookValue(withBlock: { [weak self] next in
+      guard let self else { next(); return }
+      self.preparePortableResume(next: next)
+    }))
     localAudioBuffer = getDoubleIfAvailable(MPVOption.Audio.audioBuffer) ?? localAudioBuffer
 
     applyPreferredTrackOptions()
@@ -2738,6 +2747,58 @@ class MPVController: NSObject {
 
   // MARK: - Hooks
 
+  /// The fingerprint the on-preloaded hook sampled for `url`, valid only while the file
+  /// transition it was captured under is still the current one.
+  func portableResumeFingerprint(for url: URL, fileTransitionGeneration: UInt64?) -> String? {
+    guard let fileTransitionGeneration, let identity = portableResumeIdentity,
+          identity.generation == fileTransitionGeneration, url.isFileURL,
+          url.path == identity.path else { return nil }
+    return identity.fingerprint
+  }
+
+  /// Runs on the primary event queue. The decoder hook waits briefly, never the UI or AirPlay queue.
+  private func preparePortableResume(next: @escaping () -> Void) {
+    guard Preference.bool(for: .recordPlaybackHistory), Preference.bool(for: .resumeLastPosition),
+          getFlag(MPVOption.WatchLater.resumePlayback), getFlag(MPVProperty.seekable),
+          !getFlag(MPVOption.WatchLater.ignorePathInWatchLaterConfig),
+          !getFlag(MPVOption.WatchLater.resumePlaybackCheckMtime),
+          let path = getString(MPVProperty.path), path.hasPrefix("/"),
+          let entry = activePlaylistEntryIDIfAvailable(),
+          let duration = getDoubleIfAvailable(MPVProperty.duration), duration > 0 else { next(); return }
+    let url = URL(fileURLWithPath: path)
+    let directory = Utility.watchLaterURL
+    guard getString(MPVOption.WatchLater.watchLaterDir) == directory.path else { next(); return }
+    let generation = airPlayPlaybackSnapshot.fileTransitionGeneration
+    let start = MPVProperty.fileLocalOptions(MPVOption.PlaybackControl.start)
+    let allowFallback = getString(start) == "none"
+    let deadline = DispatchTime.now() + .milliseconds(150)
+    var finished = false // Accessed only on the primary event queue.
+    let finish: (String?, Double?) -> Void = { [weak self] fingerprint, position in
+      guard !finished else { return }
+      finished = true
+      guard let self, !self.hasObservedShutdownEvent else { return }
+      defer { next() }
+      guard DispatchTime.now() <= deadline, let fingerprint,
+            self.airPlayPlaybackSnapshot.fileTransitionGeneration == generation,
+            self.activePlaylistEntryIDIfAvailable() == entry, self.getString(MPVProperty.path) == path,
+            Preference.bool(for: .recordPlaybackHistory), Preference.bool(for: .resumeLastPosition) else { return }
+      self.portableResumeIdentity = (generation, path, fingerprint)
+      if let position, self.getFlag(MPVOption.WatchLater.resumePlayback), self.getString(start) == "none" {
+        _ = self.setString(start, String(position), level: .verbose)
+      }
+    }
+    guard PortablePlaybackResume.submit({ [queue] in
+      let fingerprint = PortablePlaybackResume.fingerprint(of: url)
+      let position = allowFallback ? fingerprint.flatMap { fingerprint -> Double? in
+        guard let id = HistoryController.shared.portableResumeWatchLaterID(
+          matching: fingerprint, excluding: Utility.mpvWatchLaterMd5(url, false)) else { return nil }
+        return PortablePlaybackResume.position(in: directory, watchLaterID: id, duration: duration)
+      } : nil
+      queue.async { finish(fingerprint, position) }
+    }) else { next(); return }
+    queue.asyncAfter(deadline: deadline) { finish(nil, nil) }
+  }
+
   @discardableResult
   func addHook(_ name: MPVHook, priority: Int32 = 0, client: OpaquePointer? = nil,
                hook: MPVHookValue) -> UInt64? {
@@ -3248,6 +3309,7 @@ class MPVController: NSObject {
         return snapshot.fileTransitionGeneration
       }
       activeFileTransitionGeneration = fileTransitionGeneration
+      portableResumeIdentity = nil
       let startFileGeneration = player.fileStartEventObserved(playlistEntryID: playlistEntryID)
       let abandonedTransition = activePlaylistLoadTransition
       activePlaylistLoadTransition = consumeOrStartPlaylistLoadTransition()

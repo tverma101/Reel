@@ -92,7 +92,12 @@ class HistoryController: NSObject {
   ///   - duration: Total duration of the media.
   ///   - title: Title of the media (if available).
   ///   - ignorePath: When `true`, only the URL's filename will be used for the sum if the URL does not contain a scheme.
-  func add(_ url: URL, duration: Double, title: String?, _ ignorePath: Bool) {
+  ///   - portableFingerprint: Sampled byte identity of the file, or `nil` when it could not be
+  ///     sampled. A `nil` value replaces the previous entry's fingerprint: the file may have been
+  ///     replaced or made unreadable, and a stale identity must not carry its position to a
+  ///     different file.
+  func add(_ url: URL, duration: Double, title: String?, _ ignorePath: Bool,
+           portableFingerprint: String? = nil) {
     guard Preference.bool(for: .recordPlaybackHistory) else { return }
     $tasksOutstanding.withLock { $0 += 1 }
     queue.async { [self] in
@@ -102,7 +107,8 @@ class HistoryController: NSObject {
            let index = history.firstIndex(of: existingItem) {
           history.remove(at: index)
         }
-        let entry = PlaybackHistory(url: url, duration: duration, title: title, mpvMd5: mpvMd5)
+        let entry = PlaybackHistory(url: url, duration: duration, title: title, mpvMd5: mpvMd5,
+                                    portableFingerprint: portableFingerprint)
         history.insert(entry, at: 0)
         log("Adding to history: \(String(describing: entry))", level: .verbose)
       }
@@ -119,6 +125,17 @@ class HistoryController: NSObject {
         }
       }
       NotificationCenter.default.post(Notification(name: .iinaHistoryTaskFinished))
+    }
+  }
+
+  /// The watch-later ID of the single newest history entry recorded against identical bytes.
+  /// Only one alias may supply a position: an older match must not resurrect progress after the
+  /// newest recording already finished. `nil` when the newest match is the current path.
+  func portableResumeWatchLaterID(matching fingerprint: String, excluding currentID: String) -> String? {
+    $history.withLock { history in
+      PortablePlaybackResume.sourceWatchLaterID(
+        in: history.lazy.map { (fingerprint: $0.portableFingerprint, watchLaterID: $0.mpvMd5) },
+        matching: fingerprint, excluding: currentID)
     }
   }
 

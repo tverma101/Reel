@@ -15,6 +15,7 @@ fileprivate let KeyPlayed = "IINAPHPlayed"
 fileprivate let KeyAddedDate = "IINAPHDate"
 fileprivate let KeyDuration = "IINAPHDuration"
 fileprivate let KeyTitle = "IINAPHTitle"
+fileprivate let KeyPortableFingerprint = "ReelPortableFingerprint"
 
 /// An entry in the playback history file.
 /// - Important: This class conforms to [NSSecureCoding](https://developer.apple.com/documentation/foundation/nssecurecoding).
@@ -41,6 +42,11 @@ class PlaybackHistory: NSObject, NSSecureCoding {
   var mpvProgress: VideoTime?
 
   var title: String?
+
+  /// Identity of the file's sampled bytes, so a recording moved to another local volume can be
+  /// matched to a previous entry's watch-later position. `nil` for archives written before this
+  /// field existed and whenever the file could not be sampled.
+  let portableFingerprint: String?
 
   /// A description of this playback history entry suitable to include in a log message.
   override var description: String {
@@ -76,11 +82,15 @@ class PlaybackHistory: NSObject, NSSecureCoding {
     self.addedDate = date as Date
     self.duration = VideoTime(duration)
     self.title = title as String?
+    self.portableFingerprint = aDecoder.containsValue(forKey: KeyPortableFingerprint)
+      ? aDecoder.decodeObject(of: NSString.self, forKey: KeyPortableFingerprint) as String?
+      : nil
 
     self.mpvProgress = Utility.playbackProgressFromWatchLater(mpvMd5)
   }
 
-  init(url: URL, duration: Double, name: String? = nil, title: String?, mpvMd5: String) {
+  init(url: URL, duration: Double, name: String? = nil, title: String?, mpvMd5: String,
+       portableFingerprint: String? = nil) {
     self.url = url
     self.name = name ?? url.lastPathComponent
     self.mpvMd5 = mpvMd5
@@ -88,6 +98,7 @@ class PlaybackHistory: NSObject, NSSecureCoding {
     self.addedDate = Date()
     self.duration = VideoTime(duration)
     self.title = title
+    self.portableFingerprint = portableFingerprint
   }
 
   func encode(with aCoder: NSCoder) {
@@ -98,5 +109,8 @@ class PlaybackHistory: NSObject, NSSecureCoding {
     aCoder.encode(addedDate, forKey: KeyAddedDate)
     aCoder.encode(duration.second, forKey: KeyDuration)
     aCoder.encode(title, forKey: KeyTitle)
+    if let portableFingerprint {
+      aCoder.encode(portableFingerprint, forKey: KeyPortableFingerprint)
+    }
   }
 }

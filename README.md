@@ -112,6 +112,16 @@ For video casting to an Apple TV while Reel remains the remote, see
 [AirPlay video casting](docs/airplay-casting.md). This is separate from selecting an AirPlay
 audio output device.
 
+## Playback resume
+
+Reel can resume a media file that was moved to another local volume, such as an external SSD.
+Stop or close the file in Reel before moving it, keep the file unmodified (no conversion or
+trimming — Reel matches a bounded sample of the file), and reopen it from its new location.
+**Playback history** and **Resume last position** must both be enabled; a position already saved
+for the new path takes precedence. Only files played since this update carry a fingerprint, so a
+move is recognized only for media Reel has recently seen. Reel never scans or mounts volumes on
+its own — resume is applied when you open the file.
+
 ## Contributing
 
 Reel is a fork, and its own development happens in this repository. Read
