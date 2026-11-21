@@ -216,8 +216,17 @@ final class AirPlayPCMResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @
     }
 
     var playhead: Int64 {
-      get { lock.lock(); defer { lock.unlock() }; return playheadFrame }
-      set { lock.lock(); defer { lock.unlock() }; playheadFrame = newValue }
+      lock.lock(); defer { lock.unlock() }
+      return playheadFrame
+    }
+
+    /// Returns `true` when the playhead actually moved. A repeated position, or an update that
+    /// arrives after invalidation, must not schedule another pump.
+    func updatePlayhead(_ frame: Int64) -> Bool {
+      lock.lock(); defer { lock.unlock() }
+      guard !invalidated, frame != playheadFrame else { return false }
+      playheadFrame = frame
+      return true
     }
   }
 
@@ -277,7 +286,8 @@ final class AirPlayPCMResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @
   /// Called from the bridge or AVPlayer observer queue with the current speaker playhead.
   func setPlayhead(seconds: Double) {
     guard seconds.isFinite else { return }
-    shared.playhead = Int64(max(0, seconds) * Self.sampleRate)
+    let frames = Int64(min(max(0, seconds) * Self.sampleRate, Double(frameCount)))
+    guard shared.updatePlayhead(frames) else { return }
     queue.async { [weak self] in self?.schedulePump() }
   }
 
@@ -349,17 +359,12 @@ final class AirPlayPCMResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @
   }
 
   /// Each call supersedes any pump still waiting, so there is only ever one chain of work.
-  private func schedulePump(after delay: Double = 0) {
+  private func schedulePump() {
     pumpToken &+= 1
     let token = pumpToken
-    let work: () -> Void = { [weak self] in
+    queue.async { [weak self] in
       guard let self, self.pumpToken == token else { return }
       self.pump()
-    }
-    if delay > 0 {
-      queue.asyncAfter(deadline: .now() + delay, execute: work)
-    } else {
-      queue.async(execute: work)
     }
   }
 
@@ -374,9 +379,10 @@ final class AirPlayPCMResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @
     guard !requests.isEmpty else { return }
     let limit = Self.byteOffset(ofFrame: shared.playhead + Self.leadFrames)
     let burst = Self.burstFrames * Self.bytesPerFrame
-    // The newest request first: after a seek it is the range AVFoundation is waiting for.
+    // The newest request first: after a seek it is the range AVFoundation is waiting for. A range
+    // that is not yet eligible is woken by the next arriving request, a cancellation, or the
+    // advancing playhead; polling cannot make an ineligible window eligible any sooner.
     guard let request = requests.last(where: { $0.offset < max(limit, $0.start + burst) }) else {
-      schedulePump(after: 0.25)
       return
     }
     guard serve(request) else {
@@ -1313,20 +1319,21 @@ final class AirPlayAudioBridge: NSObject {
       }
       return
     }
-    if !isEngaged, !engage() { return }
     switch selection {
     case .pending:
       break
     case .supported(let selection):
+      // Only a playable selection may engage the route and switch mpv's audio output off. A file
+      // with no audio must not flip the output to null just to discover it has nothing to send.
+      if !isEngaged, !engage() { return }
       if selection != itemSelection { replaceItem(with: selection) }
     case .noAudio:
       if itemSelection != nil {
         // Keep the item itself in the player so the AirPlay session outlives this file — dropping
         // it would take the speaker away from the next file that has audio — but stop treating it
-        // as the audio being carried, so nothing aligns with or plays it.
-        rebuildItemAfterSeek = false
-        itemSelection = nil
-        avPlayer?.pause()
+        // as the audio being carried, so nothing aligns with or plays it. Releasing retires the old
+        // loader and item callbacks; only the paused item remains to hold the route.
+        releaseFile()
         if player.mainWindow.loaded {
           player.mainWindow.liveCaptions.playbackBackendChanged()
         }
@@ -1380,6 +1387,14 @@ final class AirPlayAudioBridge: NSObject {
     enqueueMPVCommand(MPVCommand("ao-reload"), arguments: [], requiredForOutput: true,
                       expectedAudioOutputIntentGeneration: snapshot.audioOutputIntentGeneration)
     makePlayerIfNeeded()
+    log("engaged; mpv audio output \(savedAudioOutput) switched to null, latency compensation \(latencyCompensation)s")
+    return true
+  }
+
+  /// Starts the repeating sync and snapshot sampling while a playable item is carried. Without an
+  /// item there is no speaker position to align and no reason to sample mpv's clock.
+  private func startSynchronizationTimers() {
+    guard syncTimer == nil, let mpv = player?.mpv else { return }
     mpv.requestAirPlayPlaybackSnapshot()
     // A four-Hz sample is enough for sync correction. Keep libmpv's shared core lock off the UI thread.
     let snapshotTimer = Timer(timeInterval: 0.25, repeats: true) { [weak mpv] _ in
@@ -1390,8 +1405,13 @@ final class AirPlayAudioBridge: NSObject {
     let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.tick() }
     RunLoop.main.add(timer, forMode: .common)
     syncTimer = timer
-    log("engaged; mpv audio output \(savedAudioOutput) switched to null, latency compensation \(latencyCompensation)s")
-    return true
+  }
+
+  private func stopSynchronizationTimers() {
+    syncTimer?.invalidate()
+    syncTimer = nil
+    mpvSnapshotTimer?.invalidate()
+    mpvSnapshotTimer = nil
   }
 
   private func disengage() {
@@ -1413,12 +1433,10 @@ final class AirPlayAudioBridge: NSObject {
     }
     // A per-file fallback disengages while the route itself is still up; keep the item paused so
     // the session survives until the next file. When the route is gone there is nothing to keep.
-    if routeActive, avPlayer?.currentItem != nil {
-      // Mirrors replaceItem(with: nil)'s release ordering, minus the item teardown.
-      rebuildItemAfterSeek = false
-      restoreTimingForCurrentFile(allowsNoActivePlaylistEntry: true)
-      cancelHold()
-      avPlayer?.pause()
+    let wasCarrying = isCarrying
+    let retainedRouteItem = routeActive && avPlayer?.currentItem != nil
+    if retainedRouteItem {
+      releaseFile(allowsNoActivePlaylistEntry: true)
     } else {
       replaceItem(with: nil)
     }
@@ -1426,11 +1444,12 @@ final class AirPlayAudioBridge: NSObject {
     audioStartupClock.reset()
     pendingHoldReason = nil
     lastMPVAudioTime = nil
-    syncTimer?.invalidate()
-    syncTimer = nil
-    mpvSnapshotTimer?.invalidate()
-    mpvSnapshotTimer = nil
+    stopSynchronizationTimers()
     bridgeEngaged = false
+    if retainedRouteItem && wasCarrying, let player, player.mainWindow.loaded {
+      // replaceItem(with: nil) already reports the backend change on the teardown path.
+      player.mainWindow.liveCaptions.playbackBackendChanged()
+    }
     lastAirPlayAudioOutputDisableGeneration = nil
     guard player?.mpv != nil, let saved = savedAudioOutput else { return }
     if let snapshot = player?.mpv?.airPlayPlaybackSnapshot,
@@ -1520,7 +1539,7 @@ final class AirPlayAudioBridge: NSObject {
         player.mainWindow.liveCaptions.playbackBackendChanged()
       }
     }
-    guard let selection, let player else { return }
+    guard let selection, let player else { stopSynchronizationTimers(); return }
 
     let generation = itemGeneration
     let duration = player.mpv.airPlayPlaybackSnapshot.duration ?? 0
@@ -1553,6 +1572,7 @@ final class AirPlayAudioBridge: NSObject {
     let avPlayer = makePlayerIfNeeded()
     volumeChanged()
     avPlayer.replaceCurrentItem(with: item)
+    startSynchronizationTimers()
     log("audio stream \(selection.streamIndex) of \(URL(fileURLWithPath: selection.source).lastPathComponent), \(String(format: "%.1f", loader.duration))s, origin \(selection.origin.map { String(format: "%.3f", $0) } ?? "container")")
   }
 
@@ -2525,10 +2545,7 @@ final class AirPlayAudioBridge: NSObject {
     pendingHoldReason = nil
     lastMPVAudioTime = nil
     resetAudioClockMotionTracking()
-    syncTimer?.invalidate()
-    syncTimer = nil
-    mpvSnapshotTimer?.invalidate()
-    mpvSnapshotTimer = nil
+    stopSynchronizationTimers()
 
     // The MPV_EVENT_SHUTDOWN path cannot safely call replaceItem(with:), because that helper
     // restores timing through libmpv. Tear down the hidden AVPlayer directly so external mpv quit
@@ -2583,6 +2600,8 @@ final class AirPlayAudioBridge: NSObject {
     currentFileTimingReleaseStarted = true
     holdSpeedApplied = false
     audioDelayCorrection = 0
+    waitingForSeekSnapshot = false
+    seekSnapshotStartedAt = nil
     guard avPlayer?.currentItem != nil else { return }
     // An AVPlayer whose current item is removed ends its AirPlay session, and the speaker would
     // not come back for the next file without re-selecting it. While the route is still up, keep
@@ -2592,7 +2611,23 @@ final class AirPlayAudioBridge: NSObject {
       replaceItem(with: nil)
       return
     }
+    retireItemKeepingRoute()
+  }
+
+  /// Drops the retired file's stream: its loader, item observer and selection must not outlive the
+  /// file they decode, and a stale selection would let a same-file retry keep a failed item. The
+  /// paused AVPlayerItem itself stays so the AirPlay route survives to the next file.
+  private func retireItemKeepingRoute() {
+    guard itemSelection != nil || loader != nil else { return }
+    rebuildItemAfterSeek = false
     avPlayer?.pause()
+    itemGeneration += 1
+    itemSelection = nil
+    itemStatusObservation = nil
+    playheadFeeder.attach(nil)
+    loader?.invalidate()
+    loader = nil
+    stopSynchronizationTimers()
   }
 
   /// Enqueues one final timing restore for the current bridge-owned file. Route disconnects and

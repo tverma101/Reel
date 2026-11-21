@@ -263,3 +263,14 @@ Reel's bundled AirPlay video-casting plugin is a separate feature. It sends a lo
 
 - [Subtitle setup](subtitle-setup.md) describes Reel's caption and subtitle behavior, including the mpv audio clock used by its live-caption path.
 - [Local macOS installation](local-installation.md) describes how this fork is installed and launched.
+
+## Headless verification
+
+These checks run without a window, a server or any audible output:
+
+- `bash other/check_portable_playback_resume.sh` — fingerprint and watch-later borrow rules.
+- `python3 other/check_airplay_item_retirement.py` — item retirement and pump wakeups.
+- `python3 other/test_airplay_ao_reload_restart.py` and `python3 other/test_pcm_stream_reader.py` — muted libmpv/AVPlayer integration, run when `deps/` is present.
+- `python3 other/test_portable_resume_mpv.py` — bare libmpv `on_preloaded` resume semantics, also gated on `deps/`.
+
+None of them prove behavior against a physical AirPlay receiver; that still needs real hardware.
