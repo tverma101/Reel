@@ -24,3 +24,8 @@
 
 /* Class = "NSTextFieldCell"; title = "Want to rollback?"; ObjectID = "s3U-4u-gYp"; */
 "s3U-4u-gYp.title" = "Want to rollback?";
+
+"History" = "History";
+"No playback history yet" = "No playback history yet";
+"Network Stream" = "Network Stream";
+"View Full History\U2026" = "View Full History\U2026";

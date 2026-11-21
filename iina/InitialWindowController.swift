@@ -152,7 +152,20 @@ class InitialWindowController: NSWindowController {
                                   action: #selector(AppDelegate.openURL(_:)))
     openFileButton.controlSize = .large
     openURLButton.controlSize = .large
-    let actions = ui.hStack(spacing: 12, openFileButton, openURLButton)
+    let historyButton = NSPopUpButton(frame: .zero, pullsDown: true)
+    historyButton.translatesAutoresizingMaskIntoConstraints = false
+    historyButton.controlSize = .large
+    historyButton.addItem(withTitle: ui.localized("History"))
+    if let menu = historyButton.menu {
+      menu.autoenablesItems = false
+      menu.addItem(.separator())
+      let fullHistory = NSMenuItem(title: ui.localized("View Full History\u{2026}"),
+                                   action: #selector(AppDelegate.showHistoryWindow(_:)), keyEquivalent: "")
+      fullHistory.target = AppDelegate.shared
+      menu.addItem(fullHistory)
+      menu.delegate = self
+    }
+    let actions = ui.hStack(spacing: 12, openFileButton, openURLButton, historyButton)
     mainView.addSubview(actions)
     actions.padding(.top(64), .trailing(paddingH))
 
@@ -205,9 +218,8 @@ class InitialWindowController: NSWindowController {
     self.window = window
     // make the content view the first responder, so key events are received by keyDown()
     recentFilesTableView.refusesFirstResponder = true
-    window.autorecalculatesKeyViewLoop = false
+    window.autorecalculatesKeyViewLoop = true
     window.initialFirstResponder = contentView
-    window.makeFirstResponder(nil)
 
     loaded = true
     appIcon.unregisterDraggedTypes()
@@ -299,6 +311,11 @@ class InitialWindowController: NSWindowController {
     openRecentItemFromTable(recentFilesTableView.clickedRow)
   }
 
+  @objc private func openHistoryEntry(_ sender: NSMenuItem) {
+    guard let url = sender.representedObject as? URL else { return }
+    player.openURL(url)
+  }
+
   private func openRecentItemFromTable(_ rowIndex: Int) {
     if let url = recentDocuments[at: rowIndex] {
       player.openURL(url)
@@ -347,6 +364,45 @@ class InitialWindowController: NSWindowController {
     
     if lastFileContainerView.isHidden && recentFilesTableView.numberOfRows > 0 {
       recentFilesTableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+    }
+  }
+}
+
+extension InitialWindowController: NSMenuDelegate {
+  func menuNeedsUpdate(_ menu: NSMenu) {
+    // Keep the pull-down title and the full-history footer.
+    while menu.numberOfItems > 3 {
+      menu.removeItem(at: 1)
+    }
+
+    let recent = HistoryController.shared.history.prefix(8)
+    if recent.isEmpty {
+      let empty = NSMenuItem(title: ui.localized("No playback history yet"), action: nil, keyEquivalent: "")
+      empty.isEnabled = false
+      menu.insertItem(empty, at: 1)
+    }
+    for (index, entry) in recent.enumerated() {
+      let url = entry.url
+      let title: String
+      if url.isFileURL {
+        title = entry.name
+      } else if let mediaTitle = entry.title?.trimmingCharacters(in: .whitespacesAndNewlines), !mediaTitle.isEmpty {
+        title = mediaTitle
+      } else if let host = url.host {
+        let name = url.lastPathComponent
+        title = name.isEmpty || name == "/" ? host : "\(host) / \(name)"
+      } else {
+        title = ui.localized("Network Stream")
+      }
+      let label = title.count > 64 ? "\(title.prefix(48))\u{2026}\(title.suffix(15))" : title
+      let available = !url.isFileURL || FileManager.default.fileExists(atPath: url.path)
+      let item = NSMenuItem(title: label, action: #selector(openHistoryEntry(_:)), keyEquivalent: "")
+      item.image = .sf(available ? (url.isFileURL ? "film" : "network") : "exclamationmark.triangle")
+      item.toolTip = title
+      item.target = self
+      item.representedObject = url
+      item.isEnabled = available
+      menu.insertItem(item, at: index + 1)
     }
   }
 }
@@ -447,6 +503,8 @@ extension InitialWindowController: NSTableViewDelegate, NSTableViewDataSource {
 
 
 class InitialWindowContentView: NSView {
+
+  override var acceptsFirstResponder: Bool { true }
 
   var player: PlayerCore {
     return (window!.windowController as! InitialWindowController).player
