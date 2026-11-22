@@ -10,10 +10,6 @@ import Foundation
 
 class AutoFileMatcher {
 
-  private enum AutoMatchingError: Error {
-    case ticketExpired
-  }
-
   weak private var player: PlayerCore!
   var ticket: Int
 
@@ -50,23 +46,18 @@ class AutoFileMatcher {
 
   private func getAllMediaFiles() throws {
     // get all files in current directory
-    guard let files = try? fm.contentsOfDirectory(at: currentFolder, includingPropertiesForKeys: nil, options: searchOptions) else { return }
+    guard let files = try? fm.contentsOfDirectory(at: currentFolder, includingPropertiesForKeys: [.isDirectoryKey], options: searchOptions) else { return }
 
     log("Getting all media files...")
     // group by extension
     for file in files {
       try checkTicket()
-      let fileInfo = FileInfo(file)
-      if let mediaType = Utility.mediaType(forExtension: fileInfo.ext) {
-        filesGroupedByMediaType[mediaType]!.append(fileInfo)
-      }
+      guard let mediaType = Utility.mediaType(forExtension: file.pathExtension),
+            (try? file.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory != true else { continue }
+      filesGroupedByMediaType[mediaType]!.append(FileInfo(file))
     }
 
     log("Got all media files, video=\(filesGroupedByMediaType[.video]!.count), audio=\(filesGroupedByMediaType[.audio]!.count)")
-
-    // natural sort
-    filesGroupedByMediaType[.video]!.sort { $0.filename.localizedStandardCompare($1.filename) == .orderedAscending }
-    filesGroupedByMediaType[.audio]!.sort { $0.filename.localizedStandardCompare($1.filename) == .orderedAscending }
   }
 
   private func getAllPossibleSubs() throws -> [FileInfo] {
@@ -118,33 +109,41 @@ class AutoFileMatcher {
     return subtitles
   }
 
-  private func addFilesToPlaylist() throws {
-    var addedCurrentVideo = false
-    var needQuit = false
+  private func addFilesToPlaylist(currentURL: URL, playlistEntryID: Int64?) throws {
+    let files = mediaFiles
+    guard let current = files.firstIndex(where: { $0.path == currentURL.path }) else { return }
+    let candidates = files.map { EpisodePlaylistOrder.Candidate(name: $0.filename, path: $0.path) }
+    let order = try EpisodePlaylistOrder.orderedIndices(for: candidates, current: current,
+                                                        videoCount: filesGroupedByMediaType[.video]!.count,
+                                                        checkCancellation: checkTicket)
+    guard order.count > 1, let anchor = order.firstIndex(of: current) else { return }
+    try player.checkAutoPlaylistTicket(ticket, playlistEntryID: playlistEntryID)
+    let mpv: MPVController = player.mpv
+    // Only populate the single-file queue created by this open. Leave an explicit queue alone.
+    guard mpv.getIntIfAvailable(MPVProperty.playlistCount) == 1,
+          mpv.getString(MPVProperty.playlistNFilename(0)) == currentURL.path,
+          playlistEntryID.map({ mpv.getIntIfAvailable(MPVProperty.playlistNId(0)) == Int($0) }) ?? true
+    else { return }
+
+    func add(_ path: String, beforeAnchor: Bool) throws -> Bool {
+      try player.checkAutoPlaylistTicket(ticket, playlistEntryID: playlistEntryID)
+      let args: [String?] = beforeAnchor ? [path, "insert-at", "0"] : [path, "append"]
+      var added = false
+      mpv.command(.loadfile, args: args, checkError: false, level: .verbose) { status in
+        added = status >= 0
+        if !added { self.log("Error \(status) when adding a file to the playlist", level: .warning) }
+      }
+      if added { player.info.isShuffled = false }
+      return added
+    }
 
     log("Adding files to playlist")
-    // add videos
-    for video in filesGroupedByMediaType[.video]! + filesGroupedByMediaType[.audio]! {
-      // add to playlist
-      if video.url.path == player.info.currentURL?.path {
-        addedCurrentVideo = true
-      } else if addedCurrentVideo {
-        try checkTicket()
-        player.appendToPlaylist(video.path, silent: true)
-      } else {
-        let count = player.mpv.getInt(MPVProperty.playlistCount)
-        let current = player.mpv.getInt(MPVProperty.playlistPos)
-        try checkTicket()
-        player.appendToPlaylist(video.path, silent: true)
-        player.mpv.command(.playlistMove, args: ["\(count)", "\(current)"], checkError: false,
-                           level: .verbose) { err in
-          if err == MPV_ERROR_COMMAND.rawValue { needQuit = true }
-          if err != 0 {
-            self.log("Error \(err) when adding files to playlist", level: .error)
-          }
-        }
-      }
-      if needQuit { break }
+    // Publish the successor before inserting earlier entries for Previous.
+    for index in order[(anchor + 1)...] {
+      guard try add(files[index].path, beforeAnchor: false) else { return }
+    }
+    for index in order[..<anchor].reversed() {
+      guard try add(files[index].path, beforeAnchor: true) else { return }
     }
   }
 
@@ -336,26 +335,32 @@ class AutoFileMatcher {
     }
   }
 
-  func startMatching() throws {
+  func startMatching(currentURL: URL, playlistEntryID: Int64?) throws {
     log("**Start matching")
     let shouldAutoLoad = Preference.bool(for: .playlistAutoAdd)
 
     do {
-      guard let folder = player.info.currentURL?.deletingLastPathComponent(), folder.isFileURL else { return }
+      try checkTicket()
+      let folder = currentURL.deletingLastPathComponent()
+      guard folder.isFileURL else { return }
       currentFolder = folder
 
       player.info.isMatchingSubtitles = true
       try getAllMediaFiles()
 
+      // add files to playlist
+      if shouldAutoLoad {
+        try addFilesToPlaylist(currentURL: currentURL, playlistEntryID: playlistEntryID)
+        player.postNotification(.iinaPlaylistChanged)
+      }
+
       // get all possible subtitles
       subtitles = try getAllPossibleSubs()
       player.info.currentSubsInfo = subtitles
 
-      // add files to playlist
-      if shouldAutoLoad {
-        try addFilesToPlaylist()
-        player.postNotification(.iinaPlaylistChanged)
-      }
+      // natural sort
+      filesGroupedByMediaType[.video]!.sort { $0.filename.localizedStandardCompare($1.filename) == .orderedAscending }
+      filesGroupedByMediaType[.audio]!.sort { $0.filename.localizedStandardCompare($1.filename) == .orderedAscending }
 
       // group video and sub files
       log("Grouping video files...")

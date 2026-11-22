@@ -391,7 +391,7 @@ class PlayerCore: NSObject {
 
    **See also**:
 
-   `autoLoadFilesInCurrentFolder(ticket:)`
+   `autoLoadFilesInCurrentFolder(at:playlistEntryID:ticket:)`
    */
   @Atomic var backgroundQueueTicket = 0
 
@@ -2703,9 +2703,10 @@ class PlayerCore: NSObject {
     backgroundQueue.async { [self] in
       do {
         // add files in same folder
-        if shouldAutoLoadFiles {
+        if shouldAutoLoadFiles, let startedURL, startedURL.isFileURL {
           log("Started auto load")
-          try autoLoadFilesInCurrentFolder(ticket: currentTicket)
+          try autoLoadFilesInCurrentFolder(at: startedURL, playlistEntryID: playlistEntryID,
+                                           ticket: currentTicket)
         }
         // auto load matched subtitles
         if let matchedSubs = self.info.getMatchedSubs(path) {
@@ -3292,9 +3293,9 @@ class PlayerCore: NSObject {
   /**
    Add files in the same folder to playlist.
    It basically follows the following steps:
-   - Get all files in current folder. Group and sort videos and audios, and add them to playlist.
+   - Get all files in current folder. Queue same-series episodes around the opened file.
    - Scan subtitles from search paths, combined with subs got in previous step.
-   - Try match videos and subs by series and filename.
+   - Group and sort videos and audios. Try match videos and subs by series and filename.
    - For unmatched videos and subs, perform fuzzy (but slow, O(n^2)) match for them.
 
    **Remark**:
@@ -3302,8 +3303,9 @@ class PlayerCore: NSObject {
    This method is expected to be executed in `backgroundQueue` (see `backgroundQueueTicket`).
    Therefore accesses to `self.info` and mpv playlist must be guarded.
    */
-  private func autoLoadFilesInCurrentFolder(ticket: Int) throws {
-    try AutoFileMatcher(player: self, ticket: ticket).startMatching()
+  private func autoLoadFilesInCurrentFolder(at url: URL, playlistEntryID: Int64?, ticket: Int) throws {
+    try AutoFileMatcher(player: self, ticket: ticket)
+      .startMatching(currentURL: url, playlistEntryID: playlistEntryID)
   }
 
   /**
@@ -3972,6 +3974,16 @@ class PlayerCore: NSObject {
 
   func checkTicket(_ ticket: Int) throws {
     if backgroundQueueTicket != ticket {
+      throw TicketExpiredError.ticketExpired
+    }
+  }
+
+  func checkAutoPlaylistTicket(_ ticket: Int, playlistEntryID: Int64?) throws {
+    try checkTicket(ticket)
+    // MPV can observe a new file before its START_FILE handler runs on the main queue.
+    if let playlistEntryID, !$stopWatchLaterWriteState.withLock({
+      $0.observedStartFilePlaylistEntryID == playlistEntryID
+    }) {
       throw TicketExpiredError.ticketExpired
     }
   }

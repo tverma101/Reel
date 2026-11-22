@@ -134,6 +134,14 @@ project; Reel ships under its own name, bundle identifier, and icon.
 - The sidebar tab switch no longer leaks a `CATransition` onto the container
   layer, where it could hijack later, unrelated layout animations.
 
+### Playlist queue
+
+- **Same-series episode queue** (`iina/EpisodePlaylistOrder.swift`): Auto-add
+  orders same-folder episodes that share a title prefix by `S01E02`, `1x02`,
+  `Season 1 Episode 2`, `E05`/`Ep05`, or a trailing number. It skips missing
+  episodes and leaves explicit playlists and multi-file opens alone. Auto-play
+  still controls whether Reel advances when an episode ends.
+
 ### Packaging and identity
 
 - App identity: name `Reel`, bundle identifier `io.github.tverma101.reel`
