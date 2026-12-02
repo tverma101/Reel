@@ -346,13 +346,10 @@ class OpenSubClient {
   /// Hostname to initially use to access the REST API.
   private let apiDefaultHostname = "api.opensubtitles.com"
 
-  /// Official IINA [Open Subtitles](https://www.opensubtitles.com/)
-  /// [API key](https://opensubtitles.stoplight.io/docs/opensubtitles-api/e3750fd63a100-getting-started#api-key).
-  ///
-  /// The API key identifies the _application_ using the
-  /// [REST API](https://opensubtitles.stoplight.io/docs/opensubtitles-api/e3750fd63a100-getting-started),
-  /// not the  [Open Subtitles](https://www.opensubtitles.com/) user.
-  private let apiKey = "SPX87dlUuuHpxeh5u3rd7dHekOT6oYpx"
+  /// Reel must not reuse upstream IINA's OpenSubtitles application key. Builds or advanced
+  /// users can supply their own key through the `openSubAPIKey` preference; it identifies the
+  /// application using the REST API, not the OpenSubtitles user account.
+  private var apiKey: String { Preference.string(for: .openSubAPIKey) ?? "" }
 
   /// [JSON decoder](https://developer.apple.com/documentation/foundation/jsondecoder) properly configured
   /// to decode responses from API methods.
@@ -829,8 +826,8 @@ class OpenSubClient {
   /// section of the REST API documentation.
   /// - Returns: Dictionary containing the headers.
   private func formHeaders() -> [String: String] {
-    var headers = ["Accept": "*/*", "Api-Key": String(apiKey.reversed()),
-                   "Content-Type": "application/json", "User-Agent": userAgent]
+    var headers = ["Accept": "*/*", "Content-Type": "application/json", "User-Agent": userAgent]
+    if !apiKey.isEmpty { headers["Api-Key"] = apiKey }
     guard let token = token else { return headers }
     headers["Authorization"] = "Bearer \(token)"
     return headers

@@ -254,6 +254,7 @@ struct Preference {
     static let displayInLetterBox = Key("displayInLetterBox")
     static let subScaleWithWindow = Key("subScaleWithWindow")
     static let openSubUsername = Key("openSubUsername")
+    static let openSubAPIKey = Key("openSubAPIKey")
     static let assrtToken = Key("assrtToken")
     static let defaultEncoding = Key("defaultEncoding")
     static let autoSearchOnlineSub = Key("autoSearchOnlineSub")
@@ -1218,6 +1219,7 @@ struct Preference {
     .displayInLetterBox: true,
     .subScaleWithWindow: true,
     .openSubUsername: "",
+    .openSubAPIKey: "",
     .assrtToken: "",
     .defaultEncoding: "auto",
     .autoSearchOnlineSub: false,
@@ -1357,6 +1359,7 @@ struct Preference {
   /// - musicModeShowAlbumArt Not of interest
   /// - musicModeShowPlaylist Not of interest
   /// - openSubUsername Sensitive information
+  /// - openSubAPIKey Sensitive information
   /// - playlistWidth Not of interest
   /// - recentDocuments Sensitive information, not of interest, maybe large
   /// - savedAudioFilters Not of interest, maybe large
@@ -1385,7 +1388,7 @@ struct Preference {
   static func logSettings() {
     guard Logger.isEmitting(.debug) else { return }
     // See the list in this method's documentation comment for why these settings are not logged.
-    let doNotLog: [Key] = [.assrtToken, .controlBarPositionHorizontal, .controlBarPositionVertical,
+    let doNotLog: [Key] = [.assrtToken, .openSubAPIKey, .controlBarPositionHorizontal, .controlBarPositionVertical,
       .musicModeShowAlbumArt, .musicModeShowPlaylist, .openSubUsername, .leadingSidebarWidth,
       .trailingSidebarWidth, .recentDocuments, .savedAudioFilters,
       .savedVideoFilters, .softVolume, .watchProperties]
@@ -1430,7 +1433,7 @@ struct Preference {
       // Other than the first entry the cases in the switch are ordered based on the name of the
       // type of the value.
       switch key {
-      case .assrtToken, .openSubUsername:
+      case .assrtToken, .openSubUsername, .openSubAPIKey:
         // These keys should have been filtered above, so this code should never be executed. This
         // code makes sure that if a change to the code causes these keys to be logged the value
         // will be hidden.

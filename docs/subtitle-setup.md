@@ -65,6 +65,10 @@ them; its Chinese language descriptions are recognized where they name exactly o
 
 ## Manual selection and fallback
 
+Reel does not reuse upstream IINA's OpenSubtitles application key or assrt.net token. OpenSubtitles
+requires a Reel-specific application key in the `openSubAPIKey` preference before that provider can
+search; assrt.net requires each user's own token in Settings → Subtitles.
+
 The Subtitles → Find Online Subtitles menu keeps **OpenSubtitles** and installed subtitle plugins
 selectable even when SubDL is the automatic source. A manual OpenSubtitles search shows the full
 result list, including a single result, without pre-downloading candidates. Selecting a result
