@@ -83,6 +83,11 @@ return -1;\
   return self;
 }
 
+- (void)cancelThumbnailGeneration
+{
+  [_queue cancelAllOperations];
+}
+
 // MARK: - Generating Thumbnails
 
 - (void)generateThumbnailForFile:(NSString *)file
