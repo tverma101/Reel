@@ -1477,6 +1477,7 @@ with module.installation_lock(Path(sys.argv[2])):
             resource = app / "Contents/Resources/payload.bin"
             resource.parent.mkdir(parents=True)
             resource.write_bytes(b"synthetic resource")
+            set_fixture_xattr(resource, "com.example.reel-test", "payload")
             inventory = manage.bundle_inventory(app)
             executable_hash, _ = manage.bundle_executable_identity(app, inventory)
             support = root / "Support"
