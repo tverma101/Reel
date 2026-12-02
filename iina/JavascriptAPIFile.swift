@@ -10,6 +10,7 @@ import Foundation
 import JavaScriptCore
 
 @objc protocol JavascriptAPIFileExportable: JSExport {
+  func withDataLock(_ callback: JSValue) -> JSValue?
   func list(_ path: String, _ options: [String: Any]) -> [[String: Any]]?
   func exists(_ path: String) -> Bool
   func write(_ path: String, _ content: String)
@@ -21,6 +22,23 @@ import JavaScriptCore
 }
 
 class JavascriptAPIFile: JavascriptAPI, JavascriptAPIFileExportable {
+  private static let maximumRequestedDirectoryEntries = 20_001
+  /// Shared by per-player plugin contexts so synchronous @data read/modify/write transactions cannot interleave.
+  private static let sharedDataAccessLock = NSRecursiveLock()
+
+  /// Runs a synchronous JavaScript callback while other plugin contexts are excluded from the same transaction.
+  /// Keep callbacks short and limited to storage logic; never call APIs that synchronously dispatch to the main queue.
+  /// Returned Promises are not awaited, so asynchronous callbacks are not protected after they return.
+  func withDataLock(_ callback: JSValue) -> JSValue? {
+    guard callback.context === context else {
+      throwError(withMessage: "file.withDataLock requires a callback from this plugin context.")
+      return nil
+    }
+    Self.sharedDataAccessLock.lock()
+    defer { Self.sharedDataAccessLock.unlock() }
+    return callback.call(withArguments: [])
+  }
+
   func exists(_ path: String) -> Bool {
     guard let filePath = parsePath(path).path else { return false }
 
@@ -39,6 +57,31 @@ class JavascriptAPIFile: JavascriptAPI, JavascriptAPIFileExportable {
     }
 
     let dirURL = URL(fileURLWithPath: dirPath)
+    if let requestedLimit = options["limit"] as? Int {
+      let limit = min(max(requestedLimit, 0), Self.maximumRequestedDirectoryEntries)
+      guard limit > 0 else { return [] }
+      var enumerationFailed = false
+      guard let enumerator = FileManager.default.enumerator(
+        at: dirURL,
+        includingPropertiesForKeys: [.isDirectoryKey],
+        options: fmOptions,
+        errorHandler: { _, _ in
+          enumerationFailed = true
+          return false
+        }
+      ) else { return nil }
+      var entries: [[String: Any]] = []
+      entries.reserveCapacity(limit)
+      while entries.count < limit, let url = enumerator.nextObject() as? URL {
+        entries.append([
+          "filename": url.lastPathComponent,
+          "path": url.path.dropFirst(dirURL.path.count),
+          "isDir": url.isExistingDirectory
+        ])
+      }
+      return enumerationFailed ? nil : entries
+    }
+
     let urls = try? FileManager.default.contentsOfDirectory(
       at: dirURL,
       includingPropertiesForKeys: [.isDirectoryKey],

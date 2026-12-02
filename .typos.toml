@@ -2,6 +2,7 @@
 extend-exclude = [
     ".git/",
     "deps/",
+    "Packages/IINAWhisper/whisper.xcframework/**",
     "iina.xcodeproj/",
     "iina/Assets.xcassets/Symbols/**/*.svg",
     "**/*.strings",
@@ -12,17 +13,18 @@ ignore-hidden = false
 extend-ignore-re = [
     "\\bBig Sur\\b",
     '(firstItem|secondItem|id|destination|headerView)="[0-9A-Za-z]+-[0-9A-Za-z]+-[0-9A-Za-z]+"',
-    'apiKey = "[^"]+"',
     "V\\[alue\\]",
     "ba!",
-    # Ignore the token declaration in AssrtSubtitle.
-    "5IzWrb.*"
+    # Preserve this generated Interface Builder localization key.
+    '\bBIz-NQ-0qD\.title\b'
 ]
 
 [default.extend-words]
 "abitrate" = "abitrate"
 "splitted" = "splitted"
 "writeable" = "writeable"
+# ISO 639-2 code for uncoded languages.
+"mis" = "mis"
 
 [default.extend-identifiers]
 "caf" = "caf"
