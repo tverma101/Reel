@@ -20,7 +20,7 @@ final class AutoVideoEnhancer: NSObject {
   private var isActive = false
   private var didLogShaderError = false
 
-  private static let shaderVersion = 2
+  private static let shaderVersion = 3
 
   private static let shader = #"""
 //!HOOK MAIN
@@ -44,13 +44,18 @@ vec4 hook() {
       float weight = exp(-dot(centered, centered) * 1.2);
       vec3 color = HOOKED_tex(uv).rgb;
       float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-      luma = clamp(luma, 0.008, 1.5);
-      weightedLogSum += log(luma) * weight;
-      weightSum += weight;
+      // True black in the outer rows is usually letterboxing rather than meaningful scene
+      // content. Interior black remains part of the measurement so genuinely dark scenes still lift.
+      bool interiorRow = y >= 2 && y < samplesPerAxis - 2;
+      if (luma > 0.012 || interiorRow) {
+        luma = clamp(luma, 0.008, 1.5);
+        weightedLogSum += log(luma) * weight;
+        weightSum += weight;
+      }
     }
   }
 
-  float averageLuma = exp(weightedLogSum / max(weightSum, 1e-6));
+  float averageLuma = weightSum > 0.0 ? exp(weightedLogSum / weightSum) : 0.0;
   return vec4(averageLuma, 0.0, 0.0, 1.0);
 }
 
@@ -74,12 +79,15 @@ vec4 hook() {
     return color;
   }
 
-  // Gamma lifting preserves black and white endpoints while expanding shadow separation.
-  // This is the desired contrast change for dark detail: shadows are lifted more than highlights.
-  vec3 lifted = pow(max(color.rgb, vec3(0.0)), vec3(1.0 / gain));
+  // Apply most of the gamma lift to shadow tones. This keeps bright objects in mixed scenes
+  // close to their original level instead of globally exposing for the darkest pixels.
+  float luma = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));
+  float shadowWeight = 1.0 - smoothstep(0.18, 0.62, luma);
+  float localGain = mix(1.0, gain, shadowWeight);
+  vec3 lifted = pow(max(color.rgb, vec3(0.0)), vec3(1.0 / localGain));
 
-  // Preserve a small amount of midtone contrast that strong gamma lifting can flatten.
-  float strength = clamp((gain - 1.0) / 0.45, 0.0, 1.0);
+  // Preserve a small amount of shadow/midtone contrast that strong gamma lifting can flatten.
+  float strength = clamp((gain - 1.0) / 0.45, 0.0, 1.0) * shadowWeight;
   float contrast = 1.0 + 0.08 * strength;
   lifted = (lifted - vec3(0.5)) * contrast + vec3(0.5);
   color.rgb = clamp(lifted, 0.0, 1.0);
