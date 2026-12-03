@@ -20,7 +20,7 @@ final class AutoVideoEnhancer: NSObject {
   private var isActive = false
   private var didLogShaderError = false
 
-  private static let shaderVersion = 4
+  private static let shaderVersion = 6
 
   private static let shader = #"""
 //!HOOK MAIN
@@ -115,7 +115,7 @@ vec4 hook() {
   float sceneLuma = max(REELSCENE_tex(vec2(0.5)).r, 1e-6);
   float localLuma = max(REELLOCAL_tex(REELLOCAL_pos).r, 1e-6);
 
-  const float maximumGain = 1.45;
+  const float maximumGain = 1.35;
 
   // Whole-scene darkness handles genuinely dark footage.
   const float sceneStart = 0.48;
@@ -143,7 +143,15 @@ vec4 hook() {
   float luma = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));
   float shadowWeight = 1.0 - smoothstep(0.18, 0.62, luma);
   float localGain = mix(1.0, targetGain, shadowWeight);
-  vec3 lifted = pow(max(color.rgb, vec3(0.0)), vec3(1.0 / localGain));
+
+  // A small finite black toe keeps exact black anchored while avoiding the unbounded derivative
+  // of a pure gamma curve. This still lifts visible shadow detail, but does not amplify the
+  // deepest film grain and codec noise as aggressively.
+  const float blackToe = 0.035;
+  float inverseGain = 1.0 / localGain;
+  float toeOffset = pow(blackToe, inverseGain);
+  float endScale = pow(1.0 + blackToe, inverseGain) - toeOffset;
+  vec3 lifted = (pow(max(color.rgb, vec3(0.0)) + vec3(blackToe), vec3(inverseGain)) - vec3(toeOffset)) / endScale;
 
   // Preserve a small amount of shadow/midtone contrast that strong gamma lifting can flatten.
   float strength = clamp((localGain - 1.0) / 0.45, 0.0, 1.0);
