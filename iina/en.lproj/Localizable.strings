@@ -663,6 +663,8 @@
 "settings.useLegacyFullScreen.label" = "Use legacy full screen";
 
 // Settings - Video
+"settings.autoVideoEnhancement.desc" = "Use a lightweight GPU shader to lift shadows and preserve detail in dark scenes. Bright scenes receive little or no additional lift.";
+"settings.autoVideoEnhancement.label" = "Adaptive shadow lift";
 "settings.enableHdrSupport.desc" = "Enable HDR mode by default when playing HDR videos.";
 "settings.enableHdrSupport.label" = "Enable HDR mode";
 "settings.enableLiveText.desc" = "Show a Live Text overlay on paused video frames for text recognition. Requires macOS 13 or later.";

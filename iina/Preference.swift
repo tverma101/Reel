@@ -187,6 +187,7 @@ struct Preference {
     static let loadIccProfile = Key("loadIccProfile")
     static let enableHdrSupport = Key("enableHdrSupport")
     static let enableToneMapping = Key("enableToneMapping")
+    static let autoVideoEnhancement = Key("autoVideoEnhancement")
     /// Legacy setting, now only used when migrating to replacement settings.
     static let toneMappingTargetPeak = Key("toneMappingTargetPeak")
     static let enableToneMappingTargetPeakOverride = Key("enableToneMappingTargetPeakOverride")
@@ -1163,6 +1164,7 @@ struct Preference {
     .loadIccProfile: true,
     .enableHdrSupport: true,
     .enableToneMapping: true,
+    .autoVideoEnhancement: true,
     .toneMappingTargetPeak: 0,
     .enableToneMappingTargetPeakOverride: false,
     .toneMappingTargetPeakOverride: 400,
@@ -1488,6 +1490,7 @@ struct Preference {
            .enableThumbnailForRemoteFiles,
            .enableThumbnailPreview,
            .enableToneMapping,
+           .autoVideoEnhancement,
            .enableWrongScreenWorkaround,
            .followGlobalSeekTypeWhenAdjustSlider,
            .forceDedicatedGPU,

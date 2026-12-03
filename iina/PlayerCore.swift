@@ -589,6 +589,7 @@ class PlayerCore: NSObject {
 
   /// Sends this player's audio, and only this player's, to the AirPlay speaker chosen in its picker.
   lazy var airPlayAudio = AirPlayAudioBridge(player: self)
+  lazy var autoVideoEnhancer = AutoVideoEnhancer(player: self)
 
   static var keyBindings: [String: KeyMapping] = [:]
 
@@ -971,6 +972,7 @@ class PlayerCore: NSObject {
     }
 
     mpv.mpvInit()
+    autoVideoEnhancer.applyPreference()
     events.emit(.mpvInitialized)
 
     let audioDevice = Preference.string(for: .audioDevice)!
