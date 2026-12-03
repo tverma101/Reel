@@ -10,7 +10,7 @@ import Foundation
 /// Installs and removes Reel's adaptive shadow-lift shader.
 ///
 /// The shader samples a sparse grid on the GPU into scene and low-resolution local-luma
-/// measurements, then applies a spatially selective gamma lift only where needed. mpv’s stable
+/// measurements, then applies a spatially selective shadow lift only where needed. mpv’s stable
 /// user-shader API has no portable cross-frame persistent state, so adaptation is intentionally
 /// stateless and deterministic per frame; this avoids feedback flicker and remains compatible with
 /// macOS OpenGL. It deliberately avoids a CPU decoder and FFmpeg software filter chain, so normal
@@ -20,7 +20,7 @@ final class AutoVideoEnhancer: NSObject {
   private var isActive = false
   private var didLogShaderError = false
 
-  private static let shaderVersion = 6
+  private static let shaderVersion = 10
 
   private static let shader = #"""
 //!HOOK MAIN
@@ -54,8 +54,17 @@ vec4 hook() {
     }
   }
 
-  float averageLuma = weightSum > 0.0 ? exp(weightedLogSum / weightSum) : 0.0;
-  return vec4(averageLuma, 0.0, 0.0, 1.0);
+  float averageLuma = max(weightSum > 0.0 ? exp(weightedLogSum / weightSum) : 0.0, 1e-6);
+
+  // Resolve whole-scene gain in this one-pixel pass instead of repeating the same scalar work for
+  // every output pixel in the full-resolution apply pass.
+  const float maximumGain = 1.35;
+  const float sceneStart = 0.48;
+  const float sceneFull = 0.16;
+  float sceneDarkness = clamp((sceneStart - averageLuma) / (sceneStart - sceneFull), 0.0, 1.0);
+  sceneDarkness = sceneDarkness * sceneDarkness;
+  float sceneGain = mix(1.0, maximumGain, sceneDarkness);
+  return vec4(sceneGain, 0.0, 0.0, 1.0);
 }
 
 //!HOOK MAIN
@@ -101,7 +110,17 @@ vec4 hook() {
   for (int y = -3; y <= 3; y++) {
     sum += REELLOCALH_texOff(vec2(0.0, float(y))).r;
   }
-  return vec4(sum / 7.0, 0.0, 0.0, 1.0);
+  float localLuma = max(sum / 7.0, 1e-6);
+
+  // Resolve region gain in this tiny 64x36 pass. The full-resolution pass then only reads one
+  // gain value rather than repeating threshold, square, and interpolation work for every pixel.
+  const float maximumGain = 1.35;
+  const float regionStart = 0.40;
+  const float regionFull = 0.11;
+  float regionDarkness = clamp((regionStart - localLuma) / (regionStart - regionFull), 0.0, 1.0);
+  regionDarkness = regionDarkness * regionDarkness;
+  float regionGain = mix(1.0, maximumGain, regionDarkness);
+  return vec4(regionGain, 0.0, 0.0, 1.0);
 }
 
 //!HOOK MAIN
@@ -112,27 +131,12 @@ vec4 hook() {
 
 vec4 hook() {
   vec4 color = HOOKED_texOff(0);
-  float sceneLuma = max(REELSCENE_tex(vec2(0.5)).r, 1e-6);
-  float localLuma = max(REELLOCAL_tex(REELLOCAL_pos).r, 1e-6);
+  float sceneGain = REELSCENE_tex(vec2(0.5)).r;
+  float regionGain = REELLOCAL_tex(REELLOCAL_pos).r;
 
-  const float maximumGain = 1.35;
-
-  // Whole-scene darkness handles genuinely dark footage.
-  const float sceneStart = 0.48;
-  const float sceneFull = 0.16;
-  float sceneDarkness = clamp((sceneStart - sceneLuma) / (sceneStart - sceneFull), 0.0, 1.0);
-  sceneDarkness = sceneDarkness * sceneDarkness;
-  float sceneGain = mix(1.0, maximumGain, sceneDarkness);
-
-  // The blurred low-resolution luma map makes the enhancement spatially selective: large dark
+  // The blurred low-resolution gain map makes the enhancement spatially selective: large dark
   // regions can be lifted even when the rest of the frame is bright, while bright regions do not
   // receive the same exposure merely because a distant part of the frame is dark.
-  const float regionStart = 0.40;
-  const float regionFull = 0.11;
-  float regionDarkness = clamp((regionStart - localLuma) / (regionStart - regionFull), 0.0, 1.0);
-  regionDarkness = regionDarkness * regionDarkness;
-  float regionGain = mix(1.0, maximumGain, regionDarkness);
-
   float targetGain = max(sceneGain, regionGain);
   if (targetGain <= 1.0001) {
     return color;
@@ -142,22 +146,20 @@ vec4 hook() {
   // prevents low-resolution local metering from visibly washing bright objects out.
   float luma = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));
   float shadowWeight = 1.0 - smoothstep(0.18, 0.62, luma);
-  float localGain = mix(1.0, targetGain, shadowWeight);
 
-  // A small finite black toe keeps exact black anchored while avoiding the unbounded derivative
-  // of a pure gamma curve. This still lifts visible shadow detail, but does not amplify the
-  // deepest film grain and codec noise as aggressively.
-  const float blackToe = 0.035;
-  float inverseGain = 1.0 / localGain;
-  float toeOffset = pow(blackToe, inverseGain);
-  float endScale = pow(1.0 + blackToe, inverseGain) - toeOffset;
-  vec3 lifted = (pow(max(color.rgb, vec3(0.0)) + vec3(blackToe), vec3(inverseGain)) - vec3(toeOffset)) / endScale;
-
-  // Preserve a small amount of shadow/midtone contrast that strong gamma lifting can flatten.
-  float strength = clamp((localGain - 1.0) / 0.45, 0.0, 1.0);
-  float contrast = 1.0 + 0.08 * strength;
-  lifted = (lifted - vec3(0.5)) * contrast + vec3(0.5);
-  color.rgb = clamp(lifted, 0.0, 1.0);
+  // Endpoint-anchored quadratic lifting avoids the transcendental pow chain that otherwise runs
+  // for every pixel. Because local gain is linear in targetGain, fold that interpolation directly
+  // into the curve amount and skip all tone-curve work for protected bright pixels. The constants
+  // were fitted against the validated finite-toe gamma reference curve.
+  float curveAmount = (targetGain - 1.0) * shadowWeight * 1.085714;
+  if (curveAmount <= 0.0001) {
+    return color;
+  }
+  float blackCutoff = curveAmount * 0.028947;
+  float blackScale = 1.0 / (1.0 - blackCutoff);
+  vec3 source = clamp(color.rgb, 0.0, 1.0);
+  vec3 lifted = source + source * (vec3(1.0) - source) * curveAmount;
+  color.rgb = clamp((lifted - vec3(blackCutoff)) * blackScale, 0.0, 1.0);
   return color;
 }
 """#
