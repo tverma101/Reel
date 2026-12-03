@@ -87,6 +87,13 @@ class SettingsPageVideo: SettingsPage {
 
       SettingsList {
         SettingsItem.Switch()
+          .image(name: "circle.lefthalf.filled")
+          .bindTo(.autoVideoEnhancement)
+          .hasDescription()
+      }
+
+      SettingsList {
+        SettingsItem.Switch()
           .image(name: "chart.xyaxis.line")
           .bindTo(.enableToneMapping)
           .withHelpLink(AppData.toneMappingHelpLink)
