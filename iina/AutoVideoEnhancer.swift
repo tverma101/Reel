@@ -20,7 +20,7 @@ final class AutoVideoEnhancer: NSObject {
   private var isActive = false
   private var didLogShaderError = false
 
-  private static let shaderVersion = 10
+  private static let shaderVersion = 15
 
   private static let shader = #"""
 //!HOOK MAIN
@@ -155,11 +155,38 @@ vec4 hook() {
   if (curveAmount <= 0.0001) {
     return color;
   }
+  // Apply the curve once to luma rather than independently to all three color channels. This
+  // preserves hue/chroma much better for saturated color sources and is also cheaper: the quadratic
+  // tone curve is scalar, while RGB only needs one final multiply. Cap the scale by the brightest
+  // channel so saturated colors cannot be pushed out of range and clipped into a hue shift.
   float blackCutoff = curveAmount * 0.028947;
-  float blackScale = 1.0 / (1.0 - blackCutoff);
-  vec3 source = clamp(color.rgb, 0.0, 1.0);
-  vec3 lifted = source + source * (vec3(1.0) - source) * curveAmount;
-  color.rgb = clamp((lifted - vec3(blackCutoff)) * blackScale, 0.0, 1.0);
+  // First-order reciprocal expansion is enough here: blackCutoff never exceeds 0.011,
+  // so the omitted quadratic term changes output by far less than one 8-bit code value.
+  float blackScale = 1.0 + blackCutoff;
+  float sourceLuma = clamp(luma, 0.0, 1.0);
+  float liftedLuma = sourceLuma + sourceLuma * (1.0 - sourceLuma) * curveAmount;
+  liftedLuma = clamp((liftedLuma - blackCutoff) * blackScale, 0.0, 1.0);
+
+  float scale = liftedLuma / max(sourceLuma, 1e-5);
+  float maximumChannel = max(max(color.r, color.g), color.b);
+  float minimumChannel = min(min(color.r, color.g), color.b);
+
+  // Do not let the black-noise floor erase genuinely chromatic detail. Compression noise is
+  // mostly low-chroma, while saturated dark colors can have very low luma even when one channel
+  // carries visible information. Blue especially needs this channel-aware path because its Rec.
+  // 709 luma weight is very small. Keep the black floor as a lower bound, but judge meaningful
+  // chromatic detail by its strongest channel so it receives lift comparable to grayscale detail.
+  if (maximumChannel - minimumChannel > 0.02) {
+    float sourceChannel = clamp(maximumChannel, 0.0, 1.0);
+    float liftedChannel = sourceChannel + sourceChannel * (1.0 - sourceChannel) * curveAmount;
+    liftedChannel = clamp((liftedChannel - blackCutoff) * blackScale, 0.0, 1.0);
+    float chromaScale = liftedChannel / max(sourceChannel, 1e-5);
+    scale = max(scale, max(1.0, chromaScale));
+  }
+  if (scale * maximumChannel > 1.0) {
+    scale = 1.0 / max(maximumChannel, 1e-5);
+  }
+  color.rgb = clamp(color.rgb * scale, 0.0, 1.0);
   return color;
 }
 """#
