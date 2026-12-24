@@ -59,7 +59,7 @@ def registrations():
     dump = run(LSREGISTER, "-dump")
     paths = []
     for block in dump.split("--------------------------------------------------------------------------------"):
-        if re.search(r"^identifier:\s+com\.colliderli\.iina\s*$", block, re.M):
+        if re.search(rf"^identifier:\s+{re.escape(IDENTIFIER)}\s*$", block, re.M):
             match = re.search(r"^path:\s+(.*?) \(0x", block, re.M)
             if match:
                 paths.append(Path(match[1]))
