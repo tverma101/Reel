@@ -1,7 +1,9 @@
 """Exercise the fork's build entry point and registration parser without macOS or network."""
+import hashlib
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -20,6 +22,18 @@ class DependencyDownloadTests(unittest.TestCase):
         self.root = Path(self.temp.name) / "Reel clone"
         (self.root / "other").mkdir(parents=True)
         shutil.copy2(HERE / "download_libs.sh", self.root / "other")
+        self.lock_dir = self.root / "other/dependency-lock"
+        self.lock_dir.mkdir()
+        self.lib_lock = self.lock_dir / "iina-1.5.2-universal.sha256"
+        self.lib_lock.write_text(hashlib.sha256(b"fixture library").hexdigest() + "  libfixture.dylib\n")
+        self.tools_lock = self.lock_dir / "tools.sha256"
+        pinned = [
+            ("https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_macos", b"fixture executable"),
+            ("https://github.com/iina/plugin-online-media/releases/download/v0.9.10/iina-plugin-ytdl-0.9.10.iinaplgz", b"fixture plugin"),
+            ("https://github.com/iina/plugin-userscript/releases/download/v0.9.3/iina-plugin-userscript-0.9.3.iinaplgz", b"fixture plugin"),
+            ("https://github.com/iina/plugin-opensub/releases/download/v0.9.6/iina-plugin-opensub-0.9.6.iinaplgz", b"fixture plugin"),
+        ]
+        self.tools_lock.write_text("".join(f"{hashlib.sha256(data).hexdigest()}  {url}\n" for url, data in pinned))
         self.bin = Path(self.temp.name) / "bin"
         self.bin.mkdir()
         curl = self.bin / "curl"
@@ -33,28 +47,33 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 case "$url" in
-  */filelist.txt)
-    [[ "$FAIL_LIST" == 1 ]] && exit 22
-    printf '%s\\n' "$FAKE_LIST" ;;
-  */libfixture.dylib)
+  https://iina.io/dylibs/1.5.2/universal/libfixture.dylib)
+    [[ "$BAD_LIBRARY" == 1 ]] && { printf 'wrong bytes' > "$output"; exit 0; }
     printf '%s' 'fixture library' > "$output"
     [[ "$FAIL_LIBRARY" == 1 ]] && exit 22
     exit 0 ;;
-  */yt-dlp_macos)
+  https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_macos)
+    [[ "$BAD_EXECUTABLE" == 1 ]] && { printf 'wrong bytes' > "$output"; exit 0; }
     printf '%s' 'fixture executable' > "$output"
     [[ "$FAIL_EXECUTABLE" == 1 ]] && exit 22
+    exit 0 ;;
+  https://github.com/iina/plugin-*/releases/download/v*/*.iinaplgz)
+    [[ "$BAD_PLUGIN" == 1 ]] && { printf 'wrong bytes' > "$output"; exit 0; }
+    printf '%s' 'fixture plugin' > "$output"
     exit 0 ;;
   *) exit 22 ;;
 esac
 """)
         curl.chmod(0o755)
 
-    def download(self, **env):
+    def download(self, *, plugins=False, **env):
+        args = ["bash", str(self.root / "other/download_libs.sh")]
+        if not plugins:
+            args.append("--skip-plugins")
         return subprocess.run(
-            ["bash", str(self.root / "other/download_libs.sh"), "--skip-plugins"],
+            args,
             cwd=self.temp.name,
-            env={**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
-                 "FAKE_LIST": "libfixture.dylib", **env},
+            env={**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ["PATH"], **env},
             capture_output=True, text=True,
         )
 
@@ -66,33 +85,65 @@ esac
         self.assertEqual(executable.read_text(), "fixture executable")
         self.assertEqual(executable.stat().st_mode & 0o777, 0o755)
 
-    def test_failed_list_does_not_claim_success(self):
-        self.assertNotEqual(self.download(FAIL_LIST="1").returncode, 0)
+    def test_missing_lock_does_not_claim_success(self):
+        self.lib_lock.unlink()
+        self.assertNotEqual(self.download().returncode, 0)
         self.assertFalse((self.root / "deps").exists())
 
-    def test_empty_or_unsafe_list_is_rejected(self):
-        for value in ("", "../outside", "/absolute", "lib with space.dylib"):
+    def test_empty_duplicate_or_unsafe_lock_is_rejected(self):
+        digest = hashlib.sha256(b"fixture library").hexdigest()
+        for value in ("", f"{digest}  ../outside\n", f"{digest}  /absolute\n",
+                      f"{digest}  lib with space.dylib\n", "bad  libfixture.dylib\n",
+                      f"{digest}  libfixture.dylib\n{digest}  libfixture.dylib\n"):
             with self.subTest(value=value):
-                self.assertNotEqual(self.download(FAKE_LIST=value).returncode, 0)
+                self.lib_lock.write_text(value)
+                self.assertNotEqual(self.download().returncode, 0)
                 self.assertFalse((self.root / "deps").exists())
 
     def test_failed_download_preserves_existing_library(self):
         lib = self.root / "deps/lib/libfixture.dylib"
         lib.parent.mkdir(parents=True)
         lib.write_text("previous valid library")
-        result = self.download(FAIL_LIBRARY="1")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(lib.read_text(), "previous valid library")
-        self.assertEqual(list(lib.parent.iterdir()), [lib])
+        for failure in ("FAIL_LIBRARY", "BAD_LIBRARY"):
+            result = self.download(**{failure: "1"})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(lib.read_text(), "previous valid library")
+            self.assertEqual(list(lib.parent.iterdir()), [lib])
 
     def test_failed_download_preserves_existing_executable(self):
         executable = self.root / "deps/executable/youtube-dl"
         executable.parent.mkdir(parents=True)
         executable.write_text("previous valid executable")
-        result = self.download(FAIL_EXECUTABLE="1")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(executable.read_text(), "previous valid executable")
-        self.assertEqual(list(executable.parent.iterdir()), [executable])
+        for failure in ("FAIL_EXECUTABLE", "BAD_EXECUTABLE"):
+            result = self.download(**{failure: "1"})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(executable.read_text(), "previous valid executable")
+            self.assertEqual(list(executable.parent.iterdir()), [executable])
+
+    def test_plugin_checksum_failure_preserves_previous_plugin(self):
+        plugin = self.root / "deps/plugins/iina-plugin-ytdl-old.iinaplgz"
+        plugin.parent.mkdir(parents=True)
+        plugin.write_text("previous valid plugin")
+        self.assertNotEqual(self.download(plugins=True, BAD_PLUGIN="1").returncode, 0)
+        self.assertEqual(list(plugin.parent.iterdir()), [plugin])
+        self.assertEqual(plugin.read_text(), "previous valid plugin")
+        self.assertEqual(self.download(plugins=True).returncode, 0)
+        self.assertFalse(plugin.exists())
+        self.assertEqual(len(list(plugin.parent.glob("*.iinaplgz"))), 3)
+
+    def test_production_locks_match_project_linked_names(self):
+        project = (HERE.parent / "iina.xcodeproj/project.pbxproj").read_text()
+        linked = set(re.findall(r'path = "?deps/lib/(lib[^;"\n]+\.dylib)"?;', project))
+        self.assertEqual(len(linked), 44)
+        self.assertIn("libjxl.0.13.dylib", linked)
+        self.assertNotIn("libjxl.0.11.dylib", linked)
+        for arch in ("universal", "arm64", "x86_64"):
+            entries = dict((name, digest) for digest, name in (
+                line.split() for line in (HERE / f"dependency-lock/iina-1.5.2-{arch}.sha256").read_text().splitlines()
+            ))
+            self.assertEqual(set(entries), linked, arch)
+            self.assertTrue(all(re.fullmatch(r"[a-f0-9]{64}", digest) for digest in entries.values()))
+
 
 
 class RegistrationTests(unittest.TestCase):

@@ -71,6 +71,11 @@ its own name, bundle identifier, and icon.
   upstream `iina-cli` and plugin-development targets keep their upstream names.
 - Sparkle's update feed is disabled in code: a fork must never download and
   replace itself with upstream IINA builds.
+- Native libraries use upstream IINA's versioned 1.5.2 distribution and its
+  matching JPEG XL 0.13 project references. Dependency checksums are recorded
+  under `other/dependency-lock/`, including the pinned public yt-dlp and upstream
+  plugin assets. This prevents silent drift; the IINA dylib hashes are local
+  observations over HTTPS, not an independently signed upstream manifest.
 - New icon built as an Icon Composer bundle with the same glass structure as
   upstream's, with a distinct reel-and-play mark and palette.
 - `Packages/IINAWhisper`: a local Swift package wrapping a statically built
