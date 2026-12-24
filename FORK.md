@@ -17,8 +17,10 @@ its own name, bundle identifier, and icon.
 ## Provenance
 
 - Upstream: https://github.com/iina/iina
-- Fork point: upstream `master`, at the commit tagged in this repository's
-  history immediately before the first `reel:` commit.
+- Fork point: upstream IINA commit
+  [`31337140699ba34493815f01b516375aa6078e4b`](https://github.com/iina/iina/commit/31337140699ba34493815f01b516375aa6078e4b).
+  It is the direct parent of Reel's first fork-specific commit
+  [`22050426b7208696b9db9286f27e3170c4d9af53`](https://github.com/tverma101/Reel/commit/22050426b7208696b9db9286f27e3170c4d9af53).
 - The full upstream commit history is preserved in this repository on purpose:
   attribution and blame flow back to their authors.
 
