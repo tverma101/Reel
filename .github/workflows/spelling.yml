@@ -1,10 +1,13 @@
 name: Spelling
 
+permissions:
+  contents: read
+
 on:
   push:
-      branches: [develop]
+      branches: [main]
   pull_request:
-      branches: [develop]
+      branches: [main]
 
 jobs:
   typos:
@@ -12,4 +15,4 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - uses: crate-ci/typos@main
+      - uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0

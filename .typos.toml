@@ -2,6 +2,8 @@
 extend-exclude = [
     ".git/",
     "deps/",
+    # Generated/vendored whisper.cpp headers must match the upstream ABI.
+    "Packages/IINAWhisper/whisper.xcframework/",
     "iina.xcodeproj/",
     "iina/Assets.xcassets/Symbols/**/*.svg",
     "**/*.strings",
