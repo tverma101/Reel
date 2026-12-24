@@ -20,7 +20,7 @@ jobs:
             deployment_target: ""
     runs-on:  macos-26
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Test fork build and install helpers
         run: python3 -m unittest discover -s other -p test_fork_install.py -v
@@ -39,7 +39,7 @@ jobs:
         run: hdiutil create -volname "Reel Nightly" -srcfolder Build/Products/Nightly/Reel.app -ov -format UDZO Reel.dmg
 
       - name: Save artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: Reel
           path: Reel.dmg
