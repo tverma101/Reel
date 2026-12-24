@@ -9,10 +9,10 @@
 
 ---
 [![Crowdin](https://badges.crowdin.net/iina/localized.svg)](https://crowdin.com/project/iina)
-## Features
+## Features inherited from IINA
 
 * Based on [mpv](https://github.com/mpv-player/mpv), which provides the best decoding capacity on macOS
-* Designed with modern versions of macOS (11.0+) in mind
+* Targets macOS 12 or later; newer caption features require newer versions
 * All the features you need for video and music: subtitles, playlists, chapters…and much, much more!
 * Force Touch, picture-in-picture and advanced Touch Bar support
 * Customizable user interface including multiple color schemes and on screen controller (OSC) layout positioning
@@ -35,7 +35,7 @@ Reel does not ship signed releases yet; build it from source (see *Building* bel
 
 ## Building
 
-IINA uses mpv for media playback. To build IINA, you can either fetch copies of these libraries we have already built (using the instructions below) or build them yourself by skipping to [these instructions](#building-mpv-manually).
+Reel inherits IINA’s mpv playback stack. Build Reel with the pinned upstream IINA dependency set below, or rebuild the dependencies yourself using the [manual instructions](#building-mpv-manually).
 
 ### Using the pre-compiled libraries
 
@@ -48,15 +48,18 @@ IINA uses mpv for media playback. To build IINA, you can either fetch copies of 
 > [!TIP]
 > - By default the shell script downloads universal binaries. You can download arch-specific binaries using `--arch <ARCH>` (`universal`, `arm64` or `x86_64`)
 > - Files are downloaded in parallel (5 concurrent downloads by default). You can change this using `--parallel <N>` (from 1 to...)
-> - If you want to build an older IINA version you must change `DYLIBS_DOWNLOAD_PATH` in the script to download the corresponding dylibs. For example, `https://iina.io/dylibs/1.2.0/universal/fileList.txt`.
+> - Reel locks the upstream [IINA 1.5.2](https://github.com/iina/iina/releases/tag/v1.5.2) library set (including its JPEG XL/Brotli security update), not the moving latest binaries.
+> - Each download is checked against the committed SHA-256 lock before replacing a local dependency. The hashes pin bytes observed via upstream HTTPS or reported by the official GitHub release API; they are not independent publisher signatures.
+> - Use `--skip-plugins` to omit the pinned upstream plugins. `--yt-dlp-src github` uses the pinned yt-dlp release; the unversioned IINA tool URL is no longer supported.
+> - Updating any dependency requires refreshing the lock, checking the Xcode link/copy references against that exact set, and passing native CI.
 
-2. Open iina.xcodeproj in the [latest public version of Xcode](https://apps.apple.com/app/xcode/id497799835). *IINA may not build if you use any other version.*
+2. Open iina.xcodeproj in [Xcode](https://apps.apple.com/app/xcode/id497799835). CI targets Xcode 26.6. Avoid Xcode 26.5, which has a [known Icon Composer asset compiler crash](https://github.com/expo/expo/issues/46121) (Apple FB20183399).
 
 3. Build the project.
 
 ### Building mpv manually
 
-1. Build your own copy of mpv. You can use our [official build scripts](https://github.com/iina/deps-buildscripts) to build mpv and all other dependencies.
+1. Build your own copy of mpv. You can use the [upstream IINA build scripts](https://github.com/iina/deps-buildscripts) to build mpv and all other dependencies.
 
 2. Run `other/parse_doc.rb`. This script will fetch the latest mpv documentation and generate `MPVOption.swift`, `MPVCommand.swift` and `MPVProperty.swift`. Copy them from `other/` to `iina/`, replacing the current files. This is only needed when updating libmpv. Note that if the API changes, the player source code may also need to be changed.
 
@@ -67,7 +70,7 @@ IINA uses mpv for media playback. To build IINA, you can either fetch copies of 
    ln -s $(which yt-dlp) deps/executable/youtube-dl
    ```
 
-4. Open `iina.xcodeproj` in the [latest public version of Xcode](https://apps.apple.com/app/xcode/id497799835). *IINA may not build if you use any other version.*
+4. Open `iina.xcodeproj` in Xcode 26.6, the same toolchain used by Reel CI.
 
 5. Remove all references to `.dylib` files from the Frameworks group in the sidebar and add all the `.dylib` files in `deps/lib` to that group by clicking  "Add Files to iina..." in the context menu.
 

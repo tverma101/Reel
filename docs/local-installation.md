@@ -18,7 +18,8 @@ The source checkout is `~/Projects/iina`. Local support files live at `~/Documen
 
 Quit Reel, then run these commands from the source checkout. The install command replaces
 `/Applications/Reel.app`, signs the local build ad hoc, archives the previous installation,
-and archives and removes the other registered upstream-IINA app copies owned by the current user.
+and archives and removes the other registered **Reel** app copies owned by the current user.
+Upstream IINA installations are independent and are never retired by this tool.
 The build product is also archived and removed after installation. Source files, dependency
 caches, and other applications are preserved.
 

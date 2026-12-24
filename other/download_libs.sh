@@ -1,16 +1,14 @@
 #!/bin/bash
 
-PROJECT_NAME='iina'
-
 # universal | arm64 | x86_64
 ARCH="universal"
-# github | iina (use iina to get the binary included in the latest release)
+# github (pinned upstream stable release)
 YT_DLP_SOURCE="github"
 PARALLEL_DOWNLOADS=5
 SKIP_PLUGINS=false
 
-DYLIBS_DOWNLOAD_PATH="https://iina.io/dylibs/${ARCH}"
-YT_DLP_DOWNLOAD_PATH="https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos"
+DYLIB_VERSION="1.5.2"
+YT_DLP_DOWNLOAD_PATH="https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_macos"
 
 # Colors for output
 RED='\033[0;31m'
@@ -24,7 +22,7 @@ printUsageHelp() {
   echo -e "${BLUE}Usage:${NC}"
   echo -e "    ${GREEN}$0 [-h|--help]:${NC}           Displays this help message"
   echo -e "    ${GREEN}$0 [--arch] <ARCH>:${NC}       Architecture to download dylibs for: universal | arm64 | x86_64"
-  echo -e "    ${GREEN}$0 [--yt-dlp-src] <SRC>:${NC}  Source to download youtube-dl from: github | iina"
+  echo -e "    ${GREEN}$0 [--yt-dlp-src] <SRC>:${NC}  Pinned yt-dlp source: github"
   echo -e "    ${GREEN}$0 [--parallel] <N>:${NC}      Number of parallel downloads (default: 5)"
   echo -e "    ${GREEN}$0 [--skip-plugins]:${NC}      Skip downloading official plugins"
   echo
@@ -130,11 +128,10 @@ if [[ $# -gt 0 ]]; then
 fi
 
 case $YT_DLP_SOURCE in
-github)
-  YT_DLP_DOWNLOAD_PATH="https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos"
-  ;;
+github) ;;
 iina)
-  YT_DLP_DOWNLOAD_PATH="https://iina.io/dylibs/youtube-dl"
+  echo "The unversioned IINA yt-dlp URL is no longer used; use the pinned GitHub release." >&2
+  exit 1
   ;;
 *)
   echo -e "${RED}Invalid youtube-dl source: $YT_DLP_SOURCE${NC}"
@@ -145,7 +142,7 @@ esac
 
 case $ARCH in
 universal | arm64 | x86_64)
-  DYLIBS_DOWNLOAD_PATH="https://iina.io/dylibs/${ARCH}"
+  DYLIBS_DOWNLOAD_PATH="https://iina.io/dylibs/${DYLIB_VERSION}/${ARCH}"
   ;;
 *)
   echo -e "${RED}Invalid architecture: $ARCH${NC}"
@@ -154,18 +151,9 @@ universal | arm64 | x86_64)
   ;;
 esac
 
-SCRIPT_PATH=$(realpath "$0")
-ROOT_PATH=$(dirname "$SCRIPT_PATH")
-
-if [[ $(basename "$ROOT_PATH") != "$PROJECT_NAME" ]]; then
-  while [[ "$ROOT_PATH" != "/" && $(basename "$ROOT_PATH") != "$PROJECT_NAME" ]]; do
-    ROOT_PATH=$(dirname "$ROOT_PATH")
-  done
-  if [[ "$ROOT_PATH" == "/" ]]; then
-    echo -e "${RED}Unable to find the root directory '$PROJECT_NAME' containing the script file.${NC}" >&2
-    exit 1
-  fi
-fi
+# Resolve from the checked-out script, not the upstream repository's name.
+SCRIPT_PATH=$(realpath "$0") || exit 1
+ROOT_PATH=$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd -P) || exit 1
 
 DEPS_PATH="$ROOT_PATH/deps"
 LIB_PATH="$DEPS_PATH/lib"
@@ -173,7 +161,42 @@ EXEC_PATH="$DEPS_PATH/executable"
 PLUGIN_PATH="$DEPS_PATH/plugins"
 YT_DLP_PATH="$EXEC_PATH/youtube-dl"
 
-IFS=$'\n' read -r -d '' -a files < <(curl -s "${DYLIBS_DOWNLOAD_PATH}/filelist.txt" && printf '\0')
+LOCK_PATH="$ROOT_PATH/other/dependency-lock"
+LIB_LOCK="$LOCK_PATH/iina-${DYLIB_VERSION}-${ARCH}.sha256"
+TOOLS_LOCK="$LOCK_PATH/tools.sha256"
+
+# The lock is a local, version-controlled copy of the official 1.5.2
+# dependency set, not an instruction list fetched at build time.
+if [[ ! -s "$LIB_LOCK" || ! -s "$TOOLS_LOCK" ]]; then
+  echo "Dependency checksum lock missing or empty." >&2
+  exit 1
+fi
+files=()
+while read -r digest file extra || [[ -n "$digest$file$extra" ]]; do
+  if [[ ! "$digest" =~ ^[a-f0-9]{64}$ || ! "$file" =~ ^[A-Za-z0-9._+-]+\.dylib$ || -n "$extra" ]]; then
+    echo "Invalid dependency checksum lock." >&2
+    exit 1
+  fi
+  files+=("$file")
+done < "$LIB_LOCK"
+if [[ ${#files[@]} -eq 0 ]] || [[ $(printf '%s\n' "${files[@]}" | sort -u | wc -l | tr -d ' ') -ne ${#files[@]} ]]; then
+  echo "Dependency checksum lock is empty or contains duplicate filenames." >&2
+  exit 1
+fi
+
+verify_sha256() {
+  local path="$1"
+  local expected="$2"
+  [[ "$expected" =~ ^[a-f0-9]{64}$ ]] || return 1
+  local actual
+  actual=$(shasum -a 256 "$path") || return 1
+  [[ "${actual%% *}" == "$expected" ]]
+}
+
+tool_digest() {
+  # Require exactly one well-formed match for this pinned URL.
+  awk -v url="$1" '$2 == url { print $1; n++ } END { if (n != 1) exit 1 }' "$TOOLS_LOCK"
+}
 
 mkdir -p "$LIB_PATH"
 
@@ -181,13 +204,22 @@ echo -e "${BLUE}Starting downloads in parallel...${NC}"
 
 # Function to download a single file
 download_file() {
-  local file="$1"
+  local digest="$1"
+  local file="$2"
   echo -e "${YELLOW}Downloading ${file}...${NC}"
-  curl -s "${DYLIBS_DOWNLOAD_PATH}/${file}" -o "${LIB_PATH}/${file}" && echo -e "${GREEN}Downloaded ${file}${NC}"
+  local temp
+  temp=$(mktemp "$LIB_PATH/.download.XXXXXX") || return 1
+  if ! curl -fsS --proto '=https' "${DYLIBS_DOWNLOAD_PATH}/${file}" -o "$temp" || ! verify_sha256 "$temp" "$digest"; then
+    echo "Download failed or checksum mismatch: $file" >&2
+    rm -f "$temp"
+    return 1
+  fi
+  chmod 644 "$temp" && mv -f "$temp" "${LIB_PATH}/${file}" || { rm -f "$temp"; return 1; }
+  echo -e "${GREEN}Downloaded ${file}${NC}"
 }
 
 # Export the function so it can be used by xargs
-export -f download_file
+export -f download_file verify_sha256
 export DYLIBS_DOWNLOAD_PATH
 export LIB_PATH
 export YELLOW
@@ -195,12 +227,19 @@ export GREEN
 export NC
 
 # Process files in smaller batches using xargs
-printf "%s\n" "${files[@]}" | xargs -n 1 -P "$PARALLEL_DOWNLOADS" bash -c 'download_file "$@"' _
+xargs -n 2 -P "$PARALLEL_DOWNLOADS" bash -c 'download_file "$@"' _ < "$LIB_LOCK" || exit 1
 
 mkdir -p "$EXEC_PATH"
 echo -e "${YELLOW}Downloading yt-dlp...${NC}"
-curl -s -L "$YT_DLP_DOWNLOAD_PATH" -o "$YT_DLP_PATH" && echo -e "${GREEN}yt-dlp downloaded${NC}"
-chmod +x "$YT_DLP_PATH"
+yt_dlp_temp=$(mktemp "$EXEC_PATH/.download.XXXXXX") || exit 1
+yt_digest=$(tool_digest "$YT_DLP_DOWNLOAD_PATH") || { rm -f "$yt_dlp_temp"; exit 1; }
+if ! curl -fsSL --proto '=https' --proto-redir '=https' "$YT_DLP_DOWNLOAD_PATH" -o "$yt_dlp_temp" || ! verify_sha256 "$yt_dlp_temp" "$yt_digest"; then
+  echo "yt-dlp download failed or checksum mismatch." >&2
+  rm -f "$yt_dlp_temp"
+  exit 1
+fi
+chmod 755 "$yt_dlp_temp" && mv -f "$yt_dlp_temp" "$YT_DLP_PATH" || { rm -f "$yt_dlp_temp"; exit 1; }
+echo -e "${GREEN}yt-dlp downloaded${NC}"
 
 mkdir -p "$PLUGIN_PATH"
 
@@ -210,110 +249,30 @@ if [[ "$SKIP_PLUGINS" == true ]]; then
   exit 0
 fi
 
-fetch_latest_plugin_asset() {
-  local repo="$1"
-  local response_file
-  local status_code
-  local curl_args=()
-
-  if [[ -n "${GITHUB_TOKEN:-}" ]]; then
-    curl_args=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
-  fi
-
-  response_file=$(mktemp) || return 1
-  status_code=$(curl -s -L "${curl_args[@]}" -o "$response_file" -w "%{http_code}" "https://api.github.com/repos/${repo}/releases/latest") || {
-    echo -e "${RED}Failed to contact GitHub for ${repo}.${NC}" >&2
-    rm -f "$response_file"
-    return 1
-  }
-
-  if [[ "$status_code" -lt 200 || "$status_code" -ge 300 ]]; then
-    echo -e "${RED}GitHub API returned HTTP ${status_code} for ${repo}.${NC}" >&2
-    python3 -c '
-import json
-import pathlib
-import sys
-
-path = pathlib.Path(sys.argv[1])
-text = path.read_text(encoding="utf-8", errors="replace").strip()
-if not text:
-    raise SystemExit(0)
-try:
-    payload = json.loads(text)
-except json.JSONDecodeError:
-    print(text[:240], file=sys.stderr)
-    raise SystemExit(0)
-message = payload.get("message")
-if message:
-    print(message, file=sys.stderr)
-' "$response_file"
-    rm -f "$response_file"
-    return 1
-  fi
-
-  python3 -c '
-import json
-import pathlib
-import sys
-
-path = pathlib.Path(sys.argv[1])
-text = path.read_text(encoding="utf-8", errors="replace")
-try:
-    release = json.loads(text)
-except json.JSONDecodeError as exc:
-    print(f"Failed to decode GitHub API response as JSON: {exc}", file=sys.stderr)
-    preview = text.strip()
-    if preview:
-        print(preview[:240], file=sys.stderr)
-    raise SystemExit(1)
-assets = [asset for asset in release.get("assets", []) if asset.get("name", "").endswith(".iinaplgz")]
-if not assets:
-    message = release.get("message")
-    if message:
-        print(message, file=sys.stderr)
-    else:
-        print("Latest release does not contain a .iinaplgz asset.", file=sys.stderr)
-    raise SystemExit(1)
-asset = assets[0]
-print(asset["name"])
-print(asset["browser_download_url"])
-' "$response_file"
-  local status=$?
-  rm -f "$response_file"
-  return $status
-}
-
 download_plugin() {
-  local repo="$1"
+  local asset_url="$1"
   local prefix="$2"
-  local asset_info
-  local asset_name
-  local asset_url
+  local asset_name="${asset_url##*/}"
+  local digest
   local tmp_path
+  digest=$(tool_digest "$asset_url") || return 1
+  tmp_path=$(mktemp "$PLUGIN_PATH/.download.XXXXXX") || return 1
 
-  echo -e "${YELLOW}Downloading latest plugin release for ${repo}...${NC}"
-  asset_info=$(fetch_latest_plugin_asset "$repo") || {
-    echo -e "${RED}Failed to fetch the latest plugin asset for ${repo}.${NC}" >&2
-    return 1
-  }
-
-  asset_name=$(printf "%s\n" "$asset_info" | sed -n "1p")
-  asset_url=$(printf "%s\n" "$asset_info" | sed -n "2p")
-  tmp_path="${PLUGIN_PATH}/${asset_name}.download"
-
-  curl -s -f -L "$asset_url" -o "$tmp_path" || {
-    echo -e "${RED}Failed downloading ${asset_name}.${NC}" >&2
+  echo -e "${YELLOW}Downloading pinned plugin ${asset_name}...${NC}"
+  if ! curl -fsSL --proto '=https' --proto-redir '=https' "$asset_url" -o "$tmp_path" || ! verify_sha256 "$tmp_path" "$digest"; then
+    echo "Plugin download failed or checksum mismatch: $asset_name" >&2
     rm -f "$tmp_path"
     return 1
-  }
+  fi
 
-  find "$PLUGIN_PATH" -maxdepth 1 -type f -name "${prefix}-*.iinaplgz" -delete
-  mv "$tmp_path" "${PLUGIN_PATH}/${asset_name}"
+  chmod 644 "$tmp_path" && mv -f "$tmp_path" "$PLUGIN_PATH/$asset_name" || { rm -f "$tmp_path"; return 1; }
+  # Only retire an older verified plugin after the replacement has landed.
+  find "$PLUGIN_PATH" -maxdepth 1 -type f -name "${prefix}-*.iinaplgz" ! -name "$asset_name" -delete
   echo -e "${GREEN}Downloaded ${asset_name}${NC}"
 }
 
-download_plugin "iina/plugin-online-media" "iina-plugin-ytdl" || exit 1
-download_plugin "iina/plugin-userscript" "iina-plugin-userscript" || exit 1
-download_plugin "iina/plugin-opensub" "iina-plugin-opensub" || exit 1
+download_plugin "https://github.com/iina/plugin-online-media/releases/download/v0.9.10/iina-plugin-ytdl-0.9.10.iinaplgz" "iina-plugin-ytdl" || exit 1
+download_plugin "https://github.com/iina/plugin-userscript/releases/download/v0.9.3/iina-plugin-userscript-0.9.3.iinaplgz" "iina-plugin-userscript" || exit 1
+download_plugin "https://github.com/iina/plugin-opensub/releases/download/v0.9.6/iina-plugin-opensub-0.9.6.iinaplgz" "iina-plugin-opensub" || exit 1
 
 echo -e "${GREEN}All downloads completed.${NC}"
