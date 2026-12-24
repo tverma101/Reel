@@ -1,7 +1,5 @@
 #!/bin/bash
 
-PROJECT_NAME='iina'
-
 # universal | arm64 | x86_64
 ARCH="universal"
 # github | iina (use iina to get the binary included in the latest release)
@@ -154,18 +152,9 @@ universal | arm64 | x86_64)
   ;;
 esac
 
-SCRIPT_PATH=$(realpath "$0")
-ROOT_PATH=$(dirname "$SCRIPT_PATH")
-
-if [[ $(basename "$ROOT_PATH") != "$PROJECT_NAME" ]]; then
-  while [[ "$ROOT_PATH" != "/" && $(basename "$ROOT_PATH") != "$PROJECT_NAME" ]]; do
-    ROOT_PATH=$(dirname "$ROOT_PATH")
-  done
-  if [[ "$ROOT_PATH" == "/" ]]; then
-    echo -e "${RED}Unable to find the root directory '$PROJECT_NAME' containing the script file.${NC}" >&2
-    exit 1
-  fi
-fi
+# Resolve from the checked-out script, not the upstream repository's name.
+SCRIPT_PATH=$(realpath "$0") || exit 1
+ROOT_PATH=$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd -P) || exit 1
 
 DEPS_PATH="$ROOT_PATH/deps"
 LIB_PATH="$DEPS_PATH/lib"
@@ -173,7 +162,19 @@ EXEC_PATH="$DEPS_PATH/executable"
 PLUGIN_PATH="$DEPS_PATH/plugins"
 YT_DLP_PATH="$EXEC_PATH/youtube-dl"
 
-IFS=$'\n' read -r -d '' -a files < <(curl -s "${DYLIBS_DOWNLOAD_PATH}/filelist.txt" && printf '\0')
+file_list=$(curl -fsSL "${DYLIBS_DOWNLOAD_PATH}/filelist.txt") || exit 1
+if [[ -z "$file_list" ]]; then
+  echo "Dependency list is empty." >&2
+  exit 1
+fi
+IFS=$'\n' read -r -d '' -a files < <(printf '%s\0' "$file_list")
+# The remote list consists only of dependency filenames, never arbitrary paths.
+for file in "${files[@]}"; do
+  if [[ ! "$file" =~ ^[A-Za-z0-9._+-]+$ || "$file" == . || "$file" == .. ]]; then
+    echo "Invalid dependency filename." >&2
+    exit 1
+  fi
+done
 
 mkdir -p "$LIB_PATH"
 
@@ -183,7 +184,14 @@ echo -e "${BLUE}Starting downloads in parallel...${NC}"
 download_file() {
   local file="$1"
   echo -e "${YELLOW}Downloading ${file}...${NC}"
-  curl -s "${DYLIBS_DOWNLOAD_PATH}/${file}" -o "${LIB_PATH}/${file}" && echo -e "${GREEN}Downloaded ${file}${NC}"
+  local temp
+  temp=$(mktemp "$LIB_PATH/.download.XXXXXX") || return 1
+  if ! curl -fsSL "${DYLIBS_DOWNLOAD_PATH}/${file}" -o "$temp" || [[ ! -s "$temp" ]]; then
+    rm -f "$temp"
+    return 1
+  fi
+  chmod 644 "$temp" && mv -f "$temp" "${LIB_PATH}/${file}" || { rm -f "$temp"; return 1; }
+  echo -e "${GREEN}Downloaded ${file}${NC}"
 }
 
 # Export the function so it can be used by xargs
@@ -195,12 +203,17 @@ export GREEN
 export NC
 
 # Process files in smaller batches using xargs
-printf "%s\n" "${files[@]}" | xargs -n 1 -P "$PARALLEL_DOWNLOADS" bash -c 'download_file "$@"' _
+printf "%s\n" "${files[@]}" | xargs -n 1 -P "$PARALLEL_DOWNLOADS" bash -c 'download_file "$@"' _ || exit 1
 
 mkdir -p "$EXEC_PATH"
 echo -e "${YELLOW}Downloading yt-dlp...${NC}"
-curl -s -L "$YT_DLP_DOWNLOAD_PATH" -o "$YT_DLP_PATH" && echo -e "${GREEN}yt-dlp downloaded${NC}"
-chmod +x "$YT_DLP_PATH"
+yt_dlp_temp=$(mktemp "$EXEC_PATH/.download.XXXXXX") || exit 1
+if ! curl -fsSL "$YT_DLP_DOWNLOAD_PATH" -o "$yt_dlp_temp" || [[ ! -s "$yt_dlp_temp" ]]; then
+  rm -f "$yt_dlp_temp"
+  exit 1
+fi
+chmod 755 "$yt_dlp_temp" && mv -f "$yt_dlp_temp" "$YT_DLP_PATH" || { rm -f "$yt_dlp_temp"; exit 1; }
+echo -e "${GREEN}yt-dlp downloaded${NC}"
 
 mkdir -p "$PLUGIN_PATH"
 

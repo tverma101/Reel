@@ -5,9 +5,9 @@ permissions:
 
 on:
   push:
-      branches: [develop]
+      branches: [main]
   pull_request:
-      branches: [develop]
+      branches: [main]
 
 jobs:
   build:
@@ -19,6 +19,9 @@ jobs:
     runs-on:  macos-26
     steps:
       - uses: actions/checkout@v7
+
+      - name: Test fork build and install helpers
+        run: python3 -m unittest discover -s other -p test_fork_install.py -v
 
       - name: Install dependencies
         run: ./other/download_libs.sh $DOWNLOAD_LIBS_ARGS
@@ -32,11 +35,11 @@ jobs:
           DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app/Contents/Developer
 
       - name: Create DMG
-        run: hdiutil create -volname "IINA Nightly" -srcfolder Build/Products/Nightly/IINA.app -ov -format UDZO IINA.dmg
+        run: hdiutil create -volname "Reel Nightly" -srcfolder Build/Products/Nightly/Reel.app -ov -format UDZO Reel.dmg
 
       - name: Save artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: IINA
-          path: IINA.dmg
+          name: Reel
+          path: Reel.dmg
           archive: false
