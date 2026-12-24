@@ -50,7 +50,7 @@ IINA uses mpv for media playback. To build IINA, you can either fetch copies of 
 > - Files are downloaded in parallel (5 concurrent downloads by default). You can change this using `--parallel <N>` (from 1 to...)
 > - If you want to build an older IINA version you must change `DYLIBS_DOWNLOAD_PATH` in the script to download the corresponding dylibs. For example, `https://iina.io/dylibs/1.2.0/universal/fileList.txt`.
 
-2. Open iina.xcodeproj in the [latest public version of Xcode](https://apps.apple.com/app/xcode/id497799835). *IINA may not build if you use any other version.*
+2. Open iina.xcodeproj in [Xcode](https://apps.apple.com/app/xcode/id497799835). CI targets Xcode 26.6. Avoid Xcode 26.5, which has a [known Icon Composer asset compiler crash](https://github.com/expo/expo/issues/46121) (Apple FB20183399).
 
 3. Build the project.
 

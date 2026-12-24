@@ -1,11 +1,13 @@
 """Exercise the fork's build entry point and registration parser without macOS or network."""
 import importlib.util
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
@@ -110,6 +112,26 @@ class RegistrationTests(unittest.TestCase):
         )
         with patch.object(module, "run", return_value=dump):
             self.assertEqual(module.registrations(), [Path(records[1][1]), Path(records[3][1])])
+
+
+class IconComposerCompatibilityTests(unittest.TestCase):
+    def test_icon_metadata_is_compatible_with_xcode_26(self):
+        # Upstream IINA 989f534c4af0 removed this Icon Composer 27 feature
+        # to allow Xcode 26 builds. Keep Reel's artwork unchanged.
+        icons = sorted((HERE.parent / "iina").glob("*.icon"))
+        self.assertTrue(icons)
+        for icon in icons:
+            with self.subTest(icon=icon.name):
+                metadata = json.loads((icon / "icon.json").read_text())
+                self.assertNotIn("refractivity", metadata.get("features", []))
+                for group in metadata["groups"]:
+                    self.assertNotIn("refractivity", group)
+                    for layer in group["layers"]:
+                        if "image-name" in layer:
+                            image = icon / "Assets" / layer["image-name"]
+                            self.assertTrue(image.is_file(), image)
+                            if image.suffix == ".svg":
+                                ET.parse(image)
 
 
 if __name__ == "__main__":
