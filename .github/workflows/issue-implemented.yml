@@ -14,7 +14,7 @@ jobs:
     if: github.event.issue.state_reason == 'completed'
     steps:
       # Decide whether we should post, based on who closed it and how.
-      - uses: actions/github-script@v7
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         id: should_comment
         with:
           script: |
@@ -49,25 +49,19 @@ jobs:
             core.setOutput('post', 'true');
 
       # Post the explanatory comment.
-      - uses: actions/github-script@v7
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         if: steps.should_comment.outputs.post == 'true'
         with:
           script: |
+            const source = "https://github.com/" + context.repo.owner + "/" + context.repo.repo;
             const body = [
-              "**This issue has been closed as completed.**",
+              "**This Reel issue has been closed as completed.**",
               "",
-              "The changes that address it have been merged into the **`develop`** branch, which holds the sources for the development version of IINA. They might **not yet in a stable release**. To try them now you can:",
+              "A completed issue is a maintainer status, not automatic proof that a specific commit or release contains a fix.",
+              "Check the linked pull requests and maintainer comments for implementation details.",
               "",
-              "- Download an [IINA Nightly build][nightly] (see [What is an IINA Nightly build?][nightly-faq]), or",
-              "- [Build IINA yourself][build] from the `develop` branch.",
-              "",
-              "These changes will be included in a future release of IINA. Further tweaks related to this issue are still expected.",
-              "",
-              "Thanks for helping improve IINA! 🎉",
-              "",
-              "[nightly]: https://iina.io/nightly",
-              "[nightly-faq]: https://github.com/iina/iina/wiki/FAQ#what-is-an-iina-nightly-build",
-              "[build]: https://github.com/iina/iina/wiki/FAQ",
+              "If a change has merged, you can inspect the [Reel source](" + source + ").",
+              "Reel is an independent fork; upstream IINA builds and releases do not contain Reel-specific changes.",
             ].join("\n");
 
             await github.rest.issues.createComment({
